@@ -1,0 +1,89 @@
+"""Simulator entrypoint: publishes 22 devices at ~1 msg/s each to MQTT."""
+import json
+import logging
+import os
+import random
+import signal
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import paho.mqtt.client as mqtt
+
+from simulator.generator import build_fleet, make_payload
+from simulator.injector import Injector
+
+log = logging.getLogger("simulator")
+
+
+def parse_weights(raw: str) -> dict[str, float] | None:
+    """Parse "out_of_range=1,missing=1,duplicate=2"; empty string means defaults."""
+    return {k.strip(): float(v) for k, v in (p.split("=") for p in raw.split(",") if p)} or None
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    host = os.environ.get("MQTT_HOST", "localhost")
+    port = int(os.environ.get("MQTT_PORT", "1883"))
+    dirty_rate = float(os.environ.get("DIRTY_RATE", "0.05"))
+    interval = float(os.environ.get("PUBLISH_INTERVAL_S", "1.0"))
+    gt_path = os.environ.get("GROUND_TRUTH_PATH", "dirty_injection_ground_truth.json")
+    gt_flush_s = float(os.environ.get("GROUND_TRUTH_FLUSH_S", "10"))
+    seed = os.environ.get("SIM_SEED")
+
+    rng = random.Random(int(seed)) if seed else random.Random()
+    injector = Injector(dirty_rate, rng, parse_weights(os.environ.get("DIRTY_WEIGHTS", "")))
+    total = injector.resume_from(gt_path)  # restart appends to the previous audit log
+    fleet = build_fleet()
+    topics = {d.device_id: d.topic for d in fleet}
+
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pid-simulator")
+    client.connect_async(host, port)
+    client.loop_start()
+
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+
+    def publish(payload: dict) -> None:
+        client.publish(topics[payload["device_id"]], json.dumps(payload), qos=1)
+
+    timers: list[threading.Timer] = []
+    start = datetime.now(timezone.utc)
+    tick = 0
+    last_flush = time.monotonic()
+    log.info("publishing %d devices to %s:%d dirty_rate=%s resumed_total=%d",
+             len(fleet), host, port, dirty_rate, total)
+    next_tick = time.monotonic()
+    while not stop.is_set():
+        # Timestamp derives from the tick index, not the wall clock, so two ticks can never
+        # share a second (a clean message must not look like a duplicate downstream).
+        now = start + timedelta(seconds=tick * interval)
+        tick += 1
+        for dev in fleet:
+            total += 1
+            for em in injector.process(make_payload(dev, now, rng), now):
+                if em.delay_s > 0:
+                    t = threading.Timer(em.delay_s, publish, args=(em.payload,))
+                    timers.append(t)
+                    t.start()
+                else:
+                    publish(em.payload)
+        timers = [t for t in timers if t.is_alive()]
+        if time.monotonic() - last_flush >= gt_flush_s:
+            injector.write_ground_truth(gt_path, total)
+            last_flush = time.monotonic()
+        next_tick += interval
+        stop.wait(max(0.0, next_tick - time.monotonic()))
+
+    # Deliver pending duplicates before closing: they are already counted in the ground truth.
+    for t in timers:
+        t.join()
+    injector.write_ground_truth(gt_path, total)
+    client.loop_stop()
+    client.disconnect()
+    log.info("stopped; %d messages generated, %d injected", total, len(injector.events))
+
+
+if __name__ == "__main__":
+    main()
