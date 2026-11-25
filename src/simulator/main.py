@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import paho.mqtt.client as mqtt
 
-from simulator.generator import build_fleet, make_payload
+from simulator.generator import SURGE_EVERY_BLOCKS, build_fleet, make_payload
 from simulator.injector import Injector
 
 log = logging.getLogger("simulator")
@@ -19,6 +19,16 @@ log = logging.getLogger("simulator")
 def parse_weights(raw: str) -> dict[str, float] | None:
     """Parse "out_of_range=1,missing=1,duplicate=2"; empty string means defaults."""
     return {k.strip(): float(v) for k, v in (p.split("=") for p in raw.split(",") if p)} or None
+
+
+def parse_surge_every(raw: str) -> int:
+    """HPC_SURGE_EVERY=N: RACK-02 surges one 5-minute block in every N; empty keeps the default."""
+    if not raw.strip():
+        return SURGE_EVERY_BLOCKS
+    value = int(raw)
+    if value < 1:
+        raise ValueError("HPC_SURGE_EVERY must be >= 1")
+    return value
 
 
 def main() -> None:
@@ -34,6 +44,7 @@ def main() -> None:
     rng = random.Random(int(seed)) if seed else random.Random()
     injector = Injector(dirty_rate, rng, parse_weights(os.environ.get("DIRTY_WEIGHTS", "")))
     total = injector.resume_from(gt_path)  # restart appends to the previous audit log
+    surge_every = parse_surge_every(os.environ.get("HPC_SURGE_EVERY", ""))
     fleet = build_fleet()
     topics = {d.device_id: d.topic for d in fleet}
 
@@ -62,7 +73,7 @@ def main() -> None:
         tick += 1
         for dev in fleet:
             total += 1
-            for em in injector.process(make_payload(dev, now, rng), now):
+            for em in injector.process(make_payload(dev, now, rng, surge_every), now):
                 if em.delay_s > 0:
                     t = threading.Timer(em.delay_s, publish, args=(em.payload,))
                     timers.append(t)
