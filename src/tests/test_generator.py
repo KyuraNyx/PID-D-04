@@ -68,7 +68,9 @@ def test_clean_values_stay_within_spec_normal_ranges():
             m = make_payload(d, NOW, rng)["metrics"]
             if d.device_type == "server":
                 assert 0 <= m["cpu_pct"] <= 100 and 0 <= m["mem_pct"] <= 100
-                assert 18.0 <= m["inlet_temp_c"] <= 24.0
+                # RACK-02 is the HPC rack: surges may exceed ASHRAE 27 C but stay <= 30 C.
+                max_inlet = 30.0 if d.rack_id == "RACK-02" else 24.0
+                assert 18.0 <= m["inlet_temp_c"] <= max_inlet
                 assert 30.0 <= m["outlet_temp_c"] <= 40.0
                 assert 3000 <= m["fan_rpm"] <= 6000
                 # Clean data must never trip the hotspot rule (Delta-T > 20).
@@ -80,3 +82,15 @@ def test_clean_values_stay_within_spec_normal_ranges():
             else:
                 assert 16.0 <= m["supply_temp_c"] <= 20.0
                 assert 10.0 <= m["power_kw"] <= 18.0
+
+
+def test_hpc_rack_surges_above_ashrae_only_in_surge_blocks():
+    fleet = {d.device_id: d for d in build_fleet()}
+    surge = datetime(2026, 11, 18, 13, 20, 0, tzinfo=timezone.utc)  # epoch//300 % 10 == 0
+    calm = datetime(2026, 11, 18, 13, 25, 0, tzinfo=timezone.utc)
+    rng = random.Random(3)
+    for _ in range(50):
+        hot = make_payload(fleet["srv-r02-01"], surge, rng)["metrics"]
+        assert 27.5 <= hot["inlet_temp_c"] <= 29.5 and hot["cpu_pct"] > 85.0
+        assert make_payload(fleet["srv-r02-01"], calm, rng)["metrics"]["inlet_temp_c"] <= 24.0
+        assert make_payload(fleet["srv-r01-01"], surge, rng)["metrics"]["inlet_temp_c"] <= 24.0

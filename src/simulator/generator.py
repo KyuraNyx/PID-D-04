@@ -35,12 +35,30 @@ def build_fleet() -> list[Device]:
     return fleet
 
 
-def _server_metrics(rng: random.Random) -> dict:
-    inlet = rng.uniform(18.0, 24.0)
+HPC_RACK = "RACK-02"
+# A surge fills one whole epoch-aligned 5-minute block so it matches the streaming
+# 5-minute window average (> 27 C ASHRAE), not just a single stray sample.
+SURGE_BLOCK_SECONDS = 300
+SURGE_EVERY_BLOCKS = 10  # ~10% of the time
+
+
+def is_hpc_surge(now: datetime, every_blocks: int = SURGE_EVERY_BLOCKS) -> bool:
+    return int(now.timestamp()) // SURGE_BLOCK_SECONDS % every_blocks == 0
+
+
+def _server_metrics(rng: random.Random, device: Device, now: datetime, surge_every: int) -> dict:
+    hpc = device.rack_id == HPC_RACK
+    surge = hpc and is_hpc_surge(now, surge_every)
+    if surge:
+        inlet = rng.uniform(27.5, 29.5)
+        cpu = rng.uniform(86.0, 99.0)
+    else:
+        inlet = rng.uniform(18.0, 24.0)
+        cpu = rng.uniform(60.0, 90.0) if hpc else rng.uniform(20.0, 90.0)
     # Spec: outlet 30-40 C. Keep Delta-T in 8-16 so clean data never trips the >20 hotspot rule.
     outlet = rng.uniform(max(30.0, inlet + 8.0), min(40.0, inlet + 16.0))
     return {
-        "cpu_pct": round(rng.uniform(20.0, 90.0), 1),
+        "cpu_pct": round(cpu, 1),
         "mem_pct": round(rng.uniform(30.0, 85.0), 1),
         "inlet_temp_c": round(inlet, 1),
         "outlet_temp_c": round(outlet, 1),
@@ -48,7 +66,7 @@ def _server_metrics(rng: random.Random) -> dict:
     }
 
 
-def _pdu_metrics(rng: random.Random) -> dict:
+def _pdu_metrics(rng: random.Random, *_) -> dict:
     voltage = rng.uniform(220.0, 240.0)
     # 2.5-5.5 kW keeps derived current inside the spec's 10-26 A band at any voltage.
     power_kw = rng.uniform(2.5, 5.5)
@@ -59,7 +77,7 @@ def _pdu_metrics(rng: random.Random) -> dict:
     }
 
 
-def _crac_metrics(rng: random.Random) -> dict:
+def _crac_metrics(rng: random.Random, *_) -> dict:
     return {
         "supply_temp_c": round(rng.uniform(16.0, 20.0), 1),
         "power_kw": round(rng.uniform(10.0, 18.0), 1),
@@ -70,7 +88,8 @@ def _crac_metrics(rng: random.Random) -> dict:
 _METRICS = {"server": _server_metrics, "pdu": _pdu_metrics, "crac": _crac_metrics}
 
 
-def make_payload(device: Device, now: datetime, rng: random.Random) -> dict:
+def make_payload(device: Device, now: datetime, rng: random.Random,
+                 surge_every: int = SURGE_EVERY_BLOCKS) -> dict:
     ts = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload: dict = {"device_id": device.device_id}
     if device.rack_id:
@@ -79,5 +98,5 @@ def make_payload(device: Device, now: datetime, rng: random.Random) -> dict:
         payload["room_id"] = device.room_id
     payload["device_type"] = device.device_type
     payload["timestamp"] = ts
-    payload["metrics"] = _METRICS[device.device_type](rng)
+    payload["metrics"] = _METRICS[device.device_type](rng, device, now, surge_every)
     return payload

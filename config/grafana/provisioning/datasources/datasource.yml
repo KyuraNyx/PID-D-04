@@ -1,0 +1,19 @@
+apiVersion: 1
+
+# ${VAR} diganti Grafana dari environment container (lihat service grafana di docker-compose.yml).
+datasources:
+  - name: Data Warehouse
+    uid: dw-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: ${POSTGRES_USER}
+    isDefault: true
+    editable: false
+    jsonData:
+      database: ${POSTGRES_DB}
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD}

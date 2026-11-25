@@ -1,0 +1,269 @@
+"""End-to-end integration test: MQTT -> Kafka -> (Spark | Mongo) -> Airflow ETL -> PostgreSQL.
+
+Needs the full stack (`docker compose up -d`); skipped when the host ports are unreachable.
+Traffic is synthesised with the project's own generator/injector in a fixed historical hour
+(outside the 7-day backfill window) so the injected dirty records are an exact ground truth
+and the live dashboards are untouched; everything is removed afterwards.
+The dirty-data evaluation is written to output/integration_test_report.json.
+"""
+import json
+import os
+import random
+import socket
+import subprocess
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import paho.mqtt.client as mqtt
+import psycopg
+import pytest
+from confluent_kafka import Consumer, TopicPartition
+from pymongo import MongoClient
+
+from simulator.generator import build_fleet, make_payload
+from simulator.injector import Injector
+
+ROOT = Path(__file__).resolve().parents[2]
+TEST_HOUR = datetime(2026, 1, 15, 10, tzinfo=timezone.utc)
+TICKS = 60
+DIRTY_RATE = 0.15
+RECALL_TARGET = 0.95
+KAFKA_TOPICS = ("telemetry.servers", "telemetry.pdus", "telemetry.cracs")
+CATEGORY = {"out_of_range": "out_of_range", "missing": "missing", "duplicate": "duplicate"}
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def load_env():
+    values = {}
+    env_file = ROOT / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip()
+    values.update({k: v for k, v in os.environ.items() if k in values or k.startswith(("POSTGRES", "MONGO", "MQTT", "KAFKA"))})
+    return values
+
+
+ENV = load_env()
+MQTT_PORT = int(ENV.get("MQTT_PORT", 1883))
+KAFKA_BOOTSTRAP = f"127.0.0.1:{ENV.get('KAFKA_EXTERNAL_PORT', 9094)}"
+MONGO_URI = (f"mongodb://{ENV.get('MONGO_ROOT_USER', 'admin')}:{ENV.get('MONGO_ROOT_PASSWORD', '')}"
+             f"@127.0.0.1:{ENV.get('MONGO_PORT', 27017)}/?authSource=admin")
+MONGO_DB = ENV.get("MONGO_DB", "raw_documents")
+PG_DSN = (f"host=127.0.0.1 port={ENV.get('POSTGRES_PORT', 5432)} dbname={ENV.get('POSTGRES_DB', 'data_warehouse')} "
+          f"user={ENV.get('POSTGRES_USER', '')} password={ENV.get('POSTGRES_PASSWORD', '')}")
+
+
+def wait_for(predicate, timeout, interval=1.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(interval)
+    return predicate()
+
+
+def publish_all(messages):
+    """messages: [(mqtt_topic, payload_dict)] -> published synchronously at QoS 1."""
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"pid-it-{uuid.uuid4().hex[:8]}")
+    client.connect("localhost", MQTT_PORT)
+    client.loop_start()
+    try:
+        infos = [client.publish(topic, json.dumps(payload), qos=1) for topic, payload in messages]
+        for info in infos:
+            info.wait_for_publish(timeout=30)
+        assert all(info.is_published() for info in infos), "MQTT broker did not acknowledge every message"
+    finally:
+        client.loop_stop()
+        client.disconnect()
+
+
+def mongo_raw():
+    return MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)[MONGO_DB]["raw_telemetry"]
+
+
+def payload_of(document):
+    try:
+        return json.loads(bytes(document["payload"]).decode("utf-8"))
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def purge_test_hour():
+    """Remove every trace of the fixed test hour (Mongo, quarantine, facts, dim_time)."""
+    end = TEST_HOUR + timedelta(hours=1)
+    mongo_raw().delete_many({"event_timestamp": {"$gte": TEST_HOUR, "$lt": end}})
+    with psycopg.connect(PG_DSN, autocommit=True) as conn:
+        conn.execute('DELETE FROM quarantine_invalid_metrics WHERE "timestamp" >= %s AND "timestamp" < %s', (TEST_HOUR, end))
+        conn.execute("DELETE FROM fact_server_metrics WHERE minute_timestamp >= %s AND minute_timestamp < %s", (TEST_HOUR, end))
+        conn.execute("DELETE FROM fact_facility_power_hourly WHERE time_key IN (SELECT time_key FROM dim_time WHERE full_timestamp = %s)", (TEST_HOUR,))
+        conn.execute("DELETE FROM dim_time WHERE full_timestamp = %s", (TEST_HOUR,))
+
+
+@pytest.fixture(scope="module")
+def stack():
+    for name, port in (("mqtt", MQTT_PORT), ("kafka", int(KAFKA_BOOTSTRAP.split(":")[1])),
+                       ("mongo", int(ENV.get("MONGO_PORT", 27017))), ("postgres", int(ENV.get("POSTGRES_PORT", 5432)))):
+        try:
+            socket.create_connection(("localhost", port), timeout=2).close()
+        except OSError:
+            pytest.skip(f"integration stack not running ({name} unreachable on localhost:{port}); run `docker compose up -d`")
+    purge_test_hour()
+    yield
+    purge_test_hour()
+
+
+@pytest.fixture(scope="module")
+def traffic(stack):
+    """Publish TICKS of fleet telemetry with injected dirt; also tap Kafka to count what arrived."""
+    rng = random.Random(20261123)
+    injector = Injector(DIRTY_RATE, rng)
+    base = TEST_HOUR + timedelta(minutes=10)
+    fleet = build_fleet()
+    topics = {d.device_id: d.topic for d in fleet}
+    messages = []
+    for tick in range(TICKS):
+        now = base + timedelta(seconds=tick)
+        for device in fleet:
+            for emission in injector.process(make_payload(device, now, rng), now):
+                messages.append((topics[device.device_id], emission.payload))
+
+    consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP, "group.id": f"pid-it-{uuid.uuid4().hex}",
+                         "auto.offset.reset": "latest", "enable.auto.commit": False})
+    # Pin every partition to its current end offset, so nothing published below can be missed.
+    starts = []
+    for topic in KAFKA_TOPICS:
+        for partition in consumer.list_topics(topic, timeout=30).topics[topic].partitions:
+            _, high = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=30)
+            starts.append(TopicPartition(topic, partition, high))
+    consumer.assign(starts)
+
+    publish_all(messages)
+
+    seen = []
+    def drain():
+        while (msg := consumer.poll(0.5)) is not None:
+            if not msg.error():
+                payload = json.loads(msg.value())
+                if payload.get("timestamp", "").startswith(TEST_HOUR.strftime("%Y-%m-%dT%H:")):
+                    seen.append((msg.topic(), payload))
+        return len(seen) >= len(messages)
+    wait_for(drain, 60, interval=0.1)
+    consumer.close()
+    return {"messages": messages, "events": injector.events, "kafka": seen}
+
+
+@pytest.fixture(scope="module")
+def etl(traffic):
+    """Mongo must hold every message before Airflow rebuilds the hour."""
+    expected = len(traffic["messages"])
+    count = lambda: mongo_raw().count_documents({"event_timestamp": {"$gte": TEST_HOUR, "$lt": TEST_HOUR + timedelta(hours=1)}})
+    assert wait_for(lambda: count() >= expected, 90), f"Mongo has {count()} of {expected} archived messages"
+    logical_date = (TEST_HOUR + timedelta(hours=1)).isoformat()
+    run = subprocess.run(["docker", "compose", "exec", "-T", "airflow-scheduler",
+                          "airflow", "tasks", "test", "warehouse_etl", "run_hour", logical_date],
+                         cwd=ROOT, capture_output=True, text=True, timeout=300)
+    output = run.stdout + run.stderr
+    # `tasks test` runs the real DAG task for one interval; `dags test` would skip dates before the DAG start_date.
+    assert run.returncode == 0 and f"hour={TEST_HOUR.isoformat()} raw={expected}" in output, output[-2000:]
+    return run
+
+
+def test_mqtt_to_kafka_delivers_every_message(traffic):
+    assert len(traffic["kafka"]) == len(traffic["messages"])
+    by_type = {"server": "telemetry.servers", "pdu": "telemetry.pdus", "crac": "telemetry.cracs"}
+    assert all(topic == by_type[payload["device_type"]] for topic, payload in traffic["kafka"] if "device_type" in payload)
+
+
+def test_kafka_to_mongo_archives_every_message(traffic, etl):
+    window = {"$gte": TEST_HOUR, "$lt": TEST_HOUR + timedelta(hours=1)}
+    assert mongo_raw().count_documents({"event_timestamp": window}) == len(traffic["messages"])
+
+
+def test_airflow_etl_builds_star_schema_and_pue(traffic, etl):
+    end = TEST_HOUR + timedelta(hours=1)
+    bad = {(e["device_id"], e["timestamp"]) for e in traffic["events"] if e["injection_type"] != "duplicate"}
+    power = {}
+    for _, payload in traffic["messages"]:
+        key = (payload["device_id"], payload["timestamp"])
+        if payload["device_type"] in ("pdu", "crac") and key not in bad:
+            power.setdefault(payload["device_type"], {}).setdefault(payload["device_id"], {})[payload["timestamp"]] = payload["metrics"]["power_kw"]
+    mean = lambda per_device: sum(sum(v.values()) / len(v) for v in per_device.values())
+    it_kwh, cooling_kwh = mean(power["pdu"]), mean(power["crac"])
+    with psycopg.connect(PG_DSN) as conn:
+        servers, hotspots = conn.execute(
+            "SELECT count(*), count(*) FILTER (WHERE is_hotspot) FROM fact_server_metrics WHERE minute_timestamp >= %s AND minute_timestamp < %s",
+            (TEST_HOUR, end)).fetchone()
+        row = conn.execute("""SELECT f.total_it_power_kwh, f.total_cooling_power_kwh, f.pue_ratio
+            FROM fact_facility_power_hourly f JOIN dim_time t USING (time_key) WHERE t.full_timestamp = %s""", (TEST_HOUR,)).fetchone()
+    assert servers == 16 and hotspots == 0  # 16 servers x the single minute they reported in; clean temps never alert
+    assert row is not None, "no PUE row for the test hour"
+    assert row[0] == pytest.approx(it_kwh) and row[1] == pytest.approx(cooling_kwh)
+    assert row[2] == pytest.approx(1.10 * (it_kwh + cooling_kwh) / it_kwh) and row[2] >= 1
+
+
+def test_quarantine_catches_at_least_95_percent_of_injected_dirty_data(traffic, etl):
+    end = TEST_HOUR + timedelta(hours=1)
+    with psycopg.connect(PG_DSN) as conn:
+        rows = conn.execute("""SELECT device_id, "timestamp", error_category FROM quarantine_invalid_metrics
+                               WHERE "timestamp" >= %s AND "timestamp" < %s""", (TEST_HOUR, end)).fetchall()
+    quarantined = {(device, ts.astimezone(timezone.utc).strftime(STAMP)): category for device, ts, category in rows}
+    events = traffic["events"]
+    per_type = {}
+    for event in events:
+        stat = per_type.setdefault(event["injection_type"], {"injected": 0, "caught": 0})
+        stat["injected"] += 1
+        stat["caught"] += quarantined.get((event["device_id"], event["timestamp"])) == CATEGORY[event["injection_type"]]
+    injected, caught = len(events), sum(s["caught"] for s in per_type.values())
+    injected_keys = {(e["device_id"], e["timestamp"]) for e in events}
+    false_positives = sorted(set(quarantined) - injected_keys)
+    recall = caught / injected
+    report = {"generated_at": datetime.now(timezone.utc).isoformat(), "test_hour_utc": TEST_HOUR.isoformat(),
+              "messages_published": len(traffic["messages"]), "dirty_injected": injected, "dirty_caught": caught,
+              "recall": round(recall, 4), "recall_target": RECALL_TARGET, "recall_met": recall >= RECALL_TARGET,
+              "by_type": {k: {**v, "recall": round(v["caught"] / v["injected"], 4)} for k, v in per_type.items()},
+              "clean_records_wrongly_quarantined": len(false_positives)}
+    out = ROOT / "output"
+    out.mkdir(exist_ok=True)
+    (out / "integration_test_report.json").write_text(json.dumps(report, indent=2))
+    assert injected >= 100, "ground truth too small to be meaningful"
+    assert recall >= RECALL_TARGET, report
+    assert not false_positives, f"clean records quarantined: {false_positives[:5]}"
+
+
+def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
+    """Live path: unique rack ids keep the simulator's normal data from diluting the 5-minute average."""
+    racks = {"RACK-TEST-INLET": (31.0, 40.0), "RACK-TEST-DELTA": (22.0, 46.0)}
+    def purge():
+        with psycopg.connect(PG_DSN, autocommit=True) as conn:
+            conn.execute("DELETE FROM alert_hotspot WHERE rack_id LIKE 'RACK-TEST-%'")
+        collection = mongo_raw()
+        stale = [d["_id"] for d in collection.find({"event_timestamp": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=15)}})
+                 if str(payload_of(d).get("rack_id", "")).startswith("RACK-TEST-")]
+        collection.delete_many({"_id": {"$in": stale}})
+    purge()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    messages = []
+    for rack, (inlet, outlet) in racks.items():
+        for second in range(30):
+            ts = (now - timedelta(seconds=second)).strftime(STAMP)
+            messages.append((f"datacenter/rack/{rack}/server/srv-r01-01", {
+                "device_id": "srv-r01-01", "rack_id": rack, "device_type": "server", "timestamp": ts,
+                "metrics": {"cpu_pct": 50.0, "mem_pct": 50.0, "inlet_temp_c": inlet, "outlet_temp_c": outlet, "fan_rpm": 4000}}))
+    try:
+        publish_all(messages)
+        def alerts():
+            with psycopg.connect(PG_DSN) as conn:
+                return {r: (a, d) for r, a, d in conn.execute(
+                    "SELECT rack_id, max(avg_inlet_temp_c), max(max_delta_t_c) FROM alert_hotspot WHERE rack_id LIKE 'RACK-TEST-%' GROUP BY 1")}
+        found = wait_for(lambda: len(alerts()) == 2 and alerts(), 120, interval=2)
+        assert found, f"Spark produced no alert for both racks within 120s: {alerts()}"
+        assert found["RACK-TEST-INLET"][0] == pytest.approx(31.0)
+        assert found["RACK-TEST-DELTA"][1] == pytest.approx(24.0)
+    finally:
+        wait_for(lambda: False, 3)  # let in-flight Kafka records land in Mongo before purging them
+        purge()

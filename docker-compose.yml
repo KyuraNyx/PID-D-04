@@ -5,6 +5,20 @@ x-healthcheck-defaults: &hc-defaults
   timeout: 5s
   retries: 12
 
+x-airflow-environment: &airflow-environment
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'False'
+  AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/airflow
+  AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-local-development-only-change-me}
+  MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+  MONGO_DB: ${MONGO_DB:-raw_documents}
+  MYSQL_HOST: mysql
+  MYSQL_USER: ${MYSQL_USER:?set MYSQL_USER in .env}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  MYSQL_DB: ${MYSQL_DB:-master_metadata}
+  POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+
 services:
   mosquitto:
     image: eclipse-mosquitto:${MOSQUITTO_VERSION:-2.0.20}
@@ -52,6 +66,19 @@ services:
       <<: *hc-defaults
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
       start_period: 15s
+    networks: [pid-net]
+
+  kafka-init:
+    image: apache/kafka:${KAFKA_VERSION:-3.8.0}
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        for topic in telemetry.servers telemetry.pdus telemetry.cracs alerts.hotspot; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 4 --replication-factor 1
+        done
+    depends_on:
+      kafka: {condition: service_healthy}
     networks: [pid-net]
 
   mongodb:
@@ -109,7 +136,107 @@ services:
       start_period: 5s
     networks: [pid-net]
 
+  master-init:
+    image: mysql:${MYSQL_VERSION:-8.4}
+    command: ["sh", "-ec", "mysql -h mysql -u \"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" \"$$MYSQL_DATABASE\" < /schema.sql"]
+    environment:
+      MYSQL_USER: ${MYSQL_USER:?set MYSQL_USER in .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_DATABASE: ${MYSQL_DB:-master_metadata}
+    volumes:
+      - ./src/master/schema.sql:/schema.sql:ro
+    depends_on:
+      mysql: {condition: service_healthy}
+    networks: [pid-net]
+
+  airflow-db-init:
+    image: postgres:${POSTGRES_VERSION:-16-alpine}
+    command: ["sh", "-ec", "psql -h postgres -U \"$$POSTGRES_USER\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname = 'airflow'\" | grep -q 1 || psql -h postgres -U \"$$POSTGRES_USER\" -d postgres -c 'CREATE DATABASE airflow'"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [pid-net]
+
+  airflow-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-airflow:latest
+    command: ["bash", "-ec", "airflow db migrate; airflow users list | grep -q \"$$AIRFLOW_ADMIN_USER\" || airflow users create --username \"$$AIRFLOW_ADMIN_USER\" --password \"$$AIRFLOW_ADMIN_PASSWORD\" --firstname Admin --lastname Local --role Admin --email admin@localhost"]
+    environment:
+      <<: *airflow-environment
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-change_me_airflow}
+    depends_on:
+      airflow-db-init: {condition: service_completed_successfully}
+    networks: [pid-net]
+
+  etl-bootstrap:
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-airflow:latest
+    command: ["python", "-m", "etl.pipeline", "bootstrap"]
+    restart: on-failure
+    environment:
+      <<: *airflow-environment
+    depends_on:
+      airflow-init: {condition: service_completed_successfully}
+      master-init: {condition: service_completed_successfully}
+      backfill: {condition: service_completed_successfully}
+      schema-init: {condition: service_completed_successfully}
+    networks: [pid-net]
+
+  airflow-scheduler:
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-airflow:latest
+    command: ["airflow", "scheduler"]
+    restart: unless-stopped
+    environment:
+      <<: *airflow-environment
+    depends_on:
+      etl-bootstrap: {condition: service_completed_successfully}
+    networks: [pid-net]
+
+  airflow-webserver:
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-airflow:latest
+    command: ["airflow", "webserver", "--port", "8080"]
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${AIRFLOW_PORT:-8080}:8080"
+    environment:
+      <<: *airflow-environment
+    depends_on:
+      airflow-init: {condition: service_completed_successfully}
+    networks: [pid-net]
+
+  schema-init:
+    image: postgres:${POSTGRES_VERSION:-16-alpine}
+    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -h postgres -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -f /schema.sql"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-data_warehouse}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ./src/warehouse/schema.sql:/schema.sql:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [pid-net]
+
+  backfill:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    command: ["python", "-m", "simulator.backfill_7days"]
+    restart: on-failure
+    environment:
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+      MONGO_DB: ${MONGO_DB:-raw_documents}
+      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
       BACKFILL_START_ISO: ${BACKFILL_START_ISO:-}
+    depends_on:
+      mongodb: {condition: service_healthy}
+      schema-init: {condition: service_completed_successfully}
+    networks: [pid-net]
+
   bridge:
     build: .
     image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
@@ -123,6 +250,39 @@ services:
     depends_on:
       mosquitto: {condition: service_healthy}
       kafka: {condition: service_healthy}
+    networks: [pid-net]
+
+  archive:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    command: ["python", "-m", "archive.main"]
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+      MONGO_DB: ${MONGO_DB:-raw_documents}
+    depends_on:
+      kafka: {condition: service_healthy}
+      mongodb: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    networks: [pid-net]
+
+  hotspot:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      SPARK_CHECKPOINT: /checkpoints/hotspot
+    volumes:
+      - spark_checkpoints:/checkpoints
+      - spark_ivy:/root/.ivy2
+    depends_on:
+      kafka: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
     networks: [pid-net]
 
   simulator:
@@ -145,6 +305,36 @@ services:
       bridge: {condition: service_started}
     networks: [pid-net]
 
+  grafana:
+    image: grafana/grafana-oss:${GRAFANA_VERSION:-11.3.1}
+    container_name: ${COMPOSE_PROJECT_NAME:-pid-infra}-grafana
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change_me_grafana}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: dark
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/realtime.json
+      # Dibaca oleh provisioning datasource (${POSTGRES_*}).
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-data_warehouse}
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      postgres: {condition: service_healthy}
+      schema-init: {condition: service_completed_successfully}
+    healthcheck:
+      <<: *hc-defaults
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health"]
+      start_period: 10s
+    networks: [pid-net]
+
 networks:
   pid-net:
     driver: bridge
@@ -156,3 +346,6 @@ volumes:
   mongo_data:
   mysql_data:
   postgres_data:
+  spark_checkpoints:
+  spark_ivy:
+  grafana_data:

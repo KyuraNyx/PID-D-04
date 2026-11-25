@@ -1,0 +1,15 @@
+FROM apache/airflow:2.10.5-python3.11
+ARG AIRFLOW_VERSION=2.10.5
+
+USER airflow
+RUN pip install --no-cache-dir \
+    "apache-airflow==${AIRFLOW_VERSION}" \
+    "pandas==2.1.4" \
+    "pymongo==4.15.5" \
+    "PyMySQL==1.1.1" \
+    "psycopg[binary]==3.2.13" \
+    "psycopg2-binary==2.9.10"
+
+ENV PYTHONPATH=/opt/airflow
+COPY --chown=airflow:root src/etl /opt/airflow/etl
+COPY --chown=airflow:root src/airflow/dags/warehouse_etl.py /opt/airflow/dags/warehouse_etl.py

@@ -1,2 +1,4 @@
 paho-mqtt==2.2.0
 confluent-kafka==2.16.2
+pymongo==4.15.5
+psycopg[binary]==3.2.13
