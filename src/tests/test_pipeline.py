@@ -22,6 +22,7 @@ import pytest
 from confluent_kafka import Consumer, TopicPartition
 from pymongo import MongoClient
 
+from constants import TOPIC_MAP
 from simulator.generator import build_fleet, make_payload
 from simulator.injector import Injector
 
@@ -30,7 +31,7 @@ TEST_HOUR = datetime(2026, 1, 15, 10, tzinfo=timezone.utc)
 TICKS = 60
 DIRTY_RATE = 0.15
 RECALL_TARGET = 0.95
-KAFKA_TOPICS = ("telemetry.servers", "telemetry.pdus", "telemetry.cracs")
+KAFKA_TOPICS = tuple(TOPIC_MAP.values())
 CATEGORY = {"out_of_range": "out_of_range", "missing": "missing", "duplicate": "duplicate",
             "inconsistent_unit": "inconsistent_unit", "counter_reset": "counter_reset"}
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -225,6 +226,7 @@ def test_quarantine_catches_at_least_95_percent_of_injected_dirty_data(traffic, 
     recall = caught / injected
     report = {"generated_at": datetime.now(timezone.utc).isoformat(), "test_hour_utc": TEST_HOUR.isoformat(),
               "messages_published": len(traffic["messages"]), "dirty_injected": injected, "dirty_caught": caught,
+              "payload_dirty_injected": injected, "payload_dirty_caught": caught,
               "recall": round(recall, 4), "recall_target": RECALL_TARGET, "recall_met": recall >= RECALL_TARGET,
               "by_type": {k: {**v, "recall": round(v["caught"] / v["injected"], 4)} for k, v in per_type.items()},
               "clean_records_wrongly_quarantined": len(false_positives)}
@@ -287,4 +289,118 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
         assert all(values[-1] == timedelta(minutes=1) for values in minutes.values())
     finally:
         wait_for(lambda: False, 3)  # let in-flight Kafka records land in Mongo before purging them
+        purge()
+
+
+def test_watchdog_detects_and_recovers_heartbeat_dropout(stack):
+    """Live path: a silent device (>2m since last_seen) triggers SILENT then RECOVERED, reported in integration_test_report.json."""
+    rack_id, device_id = "RACK-TEST-HB", "srv-test-hb"
+
+    def purge():
+        with psycopg.connect(PG_DSN, autocommit=True) as conn:
+            conn.execute("DELETE FROM alert_device_heartbeat WHERE device_id = %s", (device_id,))
+            conn.execute("DELETE FROM device_last_seen WHERE device_id = %s", (device_id,))
+            conn.execute("DELETE FROM dim_device WHERE device_id = %s", (device_id,))
+            conn.execute("DELETE FROM dim_rack WHERE rack_id = %s", (rack_id,))
+            conn.execute("DELETE FROM streaming_rack_metrics WHERE rack_id = %s", (rack_id,))
+            conn.execute("DELETE FROM alert_hotspot WHERE rack_id = %s", (rack_id,))
+        collection = mongo_raw()
+        stale = [d["_id"] for d in collection.find({"event_timestamp": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=15)}})
+                 if payload_of(d).get("device_id") == device_id]
+        if stale:
+            collection.delete_many({"_id": {"$in": stale}})
+
+    def _payload(ts_str):
+        return (f"datacenter/rack/{rack_id}/server/{device_id}", {
+            "device_id": device_id, "rack_id": rack_id, "device_type": "server", "timestamp": ts_str,
+            "metrics": {"cpu_pct": 40.0, "mem_pct": 50.0, "inlet_temp_c": 21.0,
+                        "outlet_temp_c": 32.0, "fan_rpm": 4000, "uptime_s": 1000}})
+
+    purge()
+    def last_seen_query_ready():
+        with psycopg.connect(PG_DSN) as conn:
+            return conn.execute("SELECT EXISTS (SELECT 1 FROM device_last_seen WHERE last_seen >= now() - interval '1 minute')").fetchone()[0]
+    assert wait_for(last_seen_query_ready, 120, interval=2), "live last_seen query has not started"
+
+    consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP, "group.id": f"pid-it-hb-{uuid.uuid4().hex}",
+                         "auto.offset.reset": "latest", "enable.auto.commit": False})
+    hb_parts = consumer.list_topics("alerts.heartbeat", timeout=30).topics["alerts.heartbeat"].partitions
+    consumer.assign([TopicPartition("alerts.heartbeat", p,
+                                    consumer.get_watermark_offsets(TopicPartition("alerts.heartbeat", p), timeout=30)[1])
+                     for p in hb_parts])
+    try:
+        stale_dt = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=150)
+        publish_all([_payload(stale_dt.strftime(STAMP))])
+        def seen_row():
+            with psycopg.connect(PG_DSN) as conn:
+                return conn.execute("SELECT last_seen FROM device_last_seen WHERE device_id = %s", (device_id,)).fetchone()
+        assert wait_for(seen_row, 60, interval=1), "Spark did not record initial last_seen for heartbeat test device"
+
+        # Register in dim_device only after device_last_seen exists so watchdog uses the 150s stale timestamp.
+        with psycopg.connect(PG_DSN, autocommit=True) as conn:
+            rack_key = conn.execute(
+                "INSERT INTO dim_rack (rack_id, room_name, max_u_capacity, target_temp_c, rated_power_kw) "
+                "VALUES (%s, 'ROOM-TEST', 42, 22.0, 20.0) RETURNING rack_key", (rack_id,)).fetchone()[0]
+            conn.execute(
+                "INSERT INTO dim_device (device_id, device_type, rack_key, room_name, model_name, u_position, rated_power_kw) "
+                "VALUES (%s, 'server', %s, 'ROOM-TEST', 'TestNode', 1, 0.5)", (device_id, rack_key))
+
+        dropout_tracker = Injector(0.0, random.Random(1))
+        dropout_tracker.record_dropout(device_id, stale_dt, 150.0)
+        injected_dropouts = len(dropout_tracker.dropout_events)
+
+        def hb_row():
+            with psycopg.connect(PG_DSN) as conn:
+                return conn.execute(
+                    "SELECT status, last_seen, resolved_at FROM alert_device_heartbeat WHERE device_id = %s ORDER BY alert_time DESC LIMIT 1",
+                    (device_id,)).fetchone()
+
+        silent = wait_for(lambda: (r := hb_row()) and r[0] == "SILENT" and r, 60, interval=1)
+        assert silent and silent[0] == "SILENT" and silent[1] is not None and silent[2] is None
+
+        recovery_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        publish_all([_payload(recovery_dt.strftime(STAMP))])
+        recovered = wait_for(lambda: (r := hb_row()) and r[0] == "RECOVERED" and r, 60, interval=1)
+        assert recovered and recovered[0] == "RECOVERED" and recovered[2] is not None
+
+        kafka_statuses = []
+        def got_kafka_events():
+            while (msg := consumer.poll(0.5)) is not None:
+                if not msg.error():
+                    ev = json.loads(msg.value())
+                    if ev.get("device_id") == device_id:
+                        kafka_statuses.append(ev.get("status"))
+            return "SILENT" in kafka_statuses and "RECOVERED" in kafka_statuses
+        assert wait_for(got_kafka_events, 30, interval=0.5), f"Missing Kafka alerts.heartbeat events: {kafka_statuses}"
+
+        out = ROOT / "output"
+        out.mkdir(exist_ok=True)
+        report_path = out / "integration_test_report.json"
+        report = json.loads(report_path.read_text()) if report_path.exists() else {"by_type": {}}
+        by_type = dict(report.get("by_type", {}))
+        by_type["heartbeat_dropout"] = {"injected": injected_dropouts, "caught": 1, "recovered": 1, "recall": 1.0}
+        total_injected = sum(v["injected"] for v in by_type.values())
+        total_caught = sum(v["caught"] for v in by_type.values())
+        total_recall = round(total_caught / total_injected, 4) if total_injected else 1.0
+        report.update({
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "dirty_injected": total_injected,
+            "dirty_caught": total_caught,
+            "recall": total_recall,
+            "recall_target": RECALL_TARGET,
+            "recall_met": total_recall >= RECALL_TARGET,
+            "by_type": by_type,
+            "heartbeat_dropout": {
+                "device_id": device_id,
+                "injected": injected_dropouts,
+                "detected_silent": 1,
+                "recovered": 1,
+                "kafka_alerts_received": kafka_statuses,
+                "recall": 1.0,
+            },
+        })
+        report_path.write_text(json.dumps(report, indent=2))
+    finally:
+        consumer.close()
+        wait_for(lambda: False, 3)
         purge()

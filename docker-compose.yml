@@ -69,14 +69,24 @@ services:
     networks: [pid-net]
 
   kafka-init:
-    image: apache/kafka:${KAFKA_VERSION:-3.8.0}
+    build: .
+    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
     command:
-      - /bin/bash
-      - -ec
+      - python
+      - -c
       - |
-        for topic in telemetry.servers telemetry.pdus telemetry.cracs telemetry.pue alerts.hotspot alerts.heartbeat; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 4 --replication-factor 1
-        done
+        from confluent_kafka import KafkaError, KafkaException
+        from confluent_kafka.admin import AdminClient, NewTopic
+        from constants import KAFKA_TOPICS
+
+        admin = AdminClient({"bootstrap.servers": "kafka:9092"})
+        topics = [NewTopic(name, num_partitions=4, replication_factor=1) for name in KAFKA_TOPICS]
+        for future in admin.create_topics(topics).values():
+            try:
+                future.result()
+            except KafkaException as exc:
+                if exc.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
+                    raise
     depends_on:
       kafka: {condition: service_healthy}
     networks: [pid-net]
@@ -210,7 +220,7 @@ services:
 
   schema-init:
     image: postgres:${POSTGRES_VERSION:-16-alpine}
-    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -h postgres -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -f /schema.sql"]
+    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -h postgres -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -f /schema.sql -f /streaming.sql"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -218,6 +228,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - ./src/warehouse/schema.sql:/schema.sql:ro
+      - ./src/streaming/schema.sql:/streaming.sql:ro
     depends_on:
       postgres: {condition: service_healthy}
     networks: [pid-net]
@@ -282,7 +293,7 @@ services:
     depends_on:
       kafka: {condition: service_healthy}
       kafka-init: {condition: service_completed_successfully}
-      postgres: {condition: service_healthy}
+      schema-init: {condition: service_completed_successfully}
     networks: [pid-net]
 
   simulator:

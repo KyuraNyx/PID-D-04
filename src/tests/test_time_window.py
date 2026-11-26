@@ -1,9 +1,10 @@
 import random
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from simulator.backfill_7days import FLEET, HOURS, resolve_window, synthetic_offset
+from simulator.backfill_7days import FLEET, HOURS, archive_hour, backfill_hour, resolve_window, synthetic_offset
 from simulator.generator import SURGE_EVERY_BLOCKS, build_fleet, make_payload
 from simulator.main import parse_surge_every
 
@@ -58,3 +59,34 @@ def test_configured_surge_cadence_reaches_the_hpc_rack_without_touching_the_defa
     rng = random.Random(5)
     assert make_payload(hpc, CALM, rng)["metrics"]["inlet_temp_c"] <= 24.0
     assert make_payload(hpc, CALM, rng, parse_surge_every("1"))["metrics"]["inlet_temp_c"] >= 27.5
+
+def test_backfill_replay_preserves_old_sensor_samples_and_does_not_write_new_facts():
+    class RawCollection:
+        def __init__(self):
+            self.documents = {}
+
+        def bulk_write(self, operations, ordered):
+            inserted = 0
+            for operation in operations:
+                key = operation._filter["_id"]
+                if key not in self.documents:
+                    self.documents[key] = operation._doc["$setOnInsert"]
+                    inserted += 1
+            return SimpleNamespace(upserted_count=inserted)
+
+    hour = NOW.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    collection = RawCollection()
+    previous = {"_id": "backfill:crac-01:2026-11-25T13:00:00Z",
+                "payload": b'{"metrics":{"power_kw":14.0}}'}
+    archive_hour(collection, [previous])
+    assert archive_hour(collection, [{**previous, "payload": b'{"metrics":{"power_kw":2.0}}'}]) == 0
+    assert collection.documents[previous["_id"]]["payload"] == previous["payload"]
+
+    class NoWarehouseWrite:
+        def transaction(self):
+            raise AssertionError("existing raw hour must be rebuilt by ETL, not simulator facts")
+
+    backfill_hour(NoWarehouseWrite(), collection, hour,
+                  {d.rack_id: 1 for d in FLEET if d.rack_id},
+                  {d.device_id: 1 for d in FLEET}, {hour: 1})
+    assert collection.documents[previous["_id"]]["payload"] == previous["payload"]

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from bson.binary import Binary
-from pymongo import MongoClient, ReplaceOne
+from pymongo import MongoClient, UpdateOne
 
 from constants import FACILITY_OVERHEAD_FACTOR, HOTSPOT_DELTA_T_C, HOTSPOT_INLET_C, TOPIC_MAP
 from simulator.generator import ROOM_ID, build_fleet, make_payload
@@ -83,8 +83,11 @@ def seed_dimensions(conn, start):
 
 
 def archive_hour(collection, records):
-    # Upsert by stable _id: a rerun swaps documents in place, so readers never see an empty hour.
-    collection.bulk_write([ReplaceOne({"_id": r["_id"]}, r, upsert=True) for r in records], ordered=False)
+    # Preserve existing sensor readings across reruns and simulator model changes.
+    result = collection.bulk_write([
+        UpdateOne({"_id": r["_id"]}, {"$setOnInsert": r}, upsert=True) for r in records
+    ], ordered=False)
+    return result.upserted_count
 
 
 def backfill_hour(conn, collection, hour, rack_keys, device_keys, time_keys):
@@ -121,8 +124,11 @@ def backfill_hour(conn, collection, hour, rack_keys, device_keys, time_keys):
                 it_power_kw_minutes += metrics["power_kw"]
             else:
                 cooling_power_kw_minutes += metrics["power_kw"]
-    # Raw writes finish before facts; a failed hour can be retried without duplicates.
-    archive_hour(collection, raw)
+    # A pre-existing hour must be rebuilt from preserved Mongo raw, not the current generator.
+    # etl-bootstrap reconciles both complete and partially seeded hours after backfill.
+    new_records = archive_hour(collection, raw)
+    if new_records != len(raw):
+        return
     it_kwh = it_power_kw_minutes / 60
     cooling_kwh = cooling_power_kw_minutes / 60
     facility_kwh = FACILITY_OVERHEAD_FACTOR * (it_kwh + cooling_kwh)

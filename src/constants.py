@@ -3,6 +3,9 @@
 # device_type -> Kafka topic carrying that type's telemetry.
 TOPIC_MAP = {"server": "telemetry.servers", "pdu": "telemetry.pdus", "crac": "telemetry.cracs"}
 
+# Kafka bootstrap creates telemetry input and analytics output topics from this inventory.
+KAFKA_TOPICS = (*TOPIC_MAP.values(), "telemetry.pue", "alerts.hotspot", "alerts.heartbeat")
+
 # Facility power = overhead factor x (IT + cooling), per the assignment's PUE formula.
 FACILITY_OVERHEAD_FACTOR = 1.10
 

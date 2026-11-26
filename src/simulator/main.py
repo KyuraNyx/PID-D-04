@@ -82,10 +82,15 @@ def main() -> None:
         # share a second (a clean message must not look like a duplicate downstream).
         now = start + timedelta(seconds=tick * interval)
         tick += 1
-        in_outage = is_in_outage(datetime.now(timezone.utc), dropout_interval_s, dropout_duration_s)
+        wall_now = datetime.now(timezone.utc)
+        in_outage = is_in_outage(wall_now, dropout_interval_s, dropout_duration_s)
         if in_outage != outage_active:
             if in_outage:
                 log.info("Simulating device outage for %s (duration %ds)", dropout_device, dropout_duration_s)
+                window_start_s = int(wall_now.timestamp() // dropout_interval_s) * int(dropout_interval_s)
+                injector.record_dropout(dropout_device, wall_now, dropout_duration_s, window_start_s=window_start_s)
+                injector.write_ground_truth(gt_path, total)
+                last_flush = time.monotonic()
             else:
                 log.info("Device %s recovered from outage, resuming telemetry", dropout_device)
             outage_active = in_outage

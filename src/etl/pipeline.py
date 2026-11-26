@@ -59,70 +59,97 @@ def master_data():
         connection.close()
 
 
-def payload_text(document):
+def _parse_payload(document):
     # Mongo keeps exact bytes; PostgreSQL TEXT cannot contain NUL characters.
-    return bytes(document.get("payload") or b"").decode("utf-8", errors="replace").replace("\x00", "\\u0000")
-
-
-def decode_record(document, devices, racks, thresholds):
     source = bytes(document.get("payload") or b"").decode("utf-8", errors="replace")
     raw = source.replace("\x00", "\\u0000")
     try:
         payload = json.loads(source)
     except (ValueError, TypeError):
-        return None, RejectionRecord(str(document["_id"]), None, None, raw, "MALFORMED_JSON", "malformed")
+        return raw, None, "MALFORMED_JSON"
     if not isinstance(payload, dict):
-        return None, RejectionRecord(str(document["_id"]), None, None, raw, "MALFORMED_OBJECT", "malformed")
-    device_id = payload.get("device_id")
-    timestamp = payload.get("timestamp")
+        return raw, None, "MALFORMED_OBJECT"
+    return raw, payload, None
+
+
+def _parse_timestamp(timestamp):
     try:
         instant = pd.Timestamp(timestamp)
         if instant.tzinfo is None or pd.isna(instant):
             raise ValueError("timestamp must have timezone")
-        instant = instant.tz_convert("UTC").to_pydatetime()
+        return instant.tz_convert("UTC").to_pydatetime()
     except (ValueError, TypeError, OverflowError):
-        instant = None
-    source_id = str(document["_id"])
-    safe_device_id = device_id if isinstance(device_id, str) else None
+        return None
 
-    def reject(reason, category):
-        return None, RejectionRecord(source_id, safe_device_id, instant, raw, reason, category)
 
+def _validate_identity(payload, document, devices, racks, instant):
+    device_id = payload.get("device_id")
     device = devices.get(device_id) if isinstance(device_id, str) else None
     kind = payload.get("device_type")
     if not device or not instant or kind not in REQUIRED or device["device_type"] != kind:
-        return reject("MISSING_OR_UNKNOWN_ID_TYPE_TIMESTAMP", "missing")
+        return None, None, ("MISSING_OR_UNKNOWN_ID_TYPE_TIMESTAMP", "missing")
     rack_id = device["rack_id"]
     if rack_id and (rack_id not in racks or payload.get("rack_id") != rack_id):
-        return reject("MISSING_OR_INVALID_RACK", "missing")
+        return None, None, ("MISSING_OR_INVALID_RACK", "missing")
     if not rack_id and payload.get("room_id") != device["room_id"]:
-        return reject("MISSING_OR_INVALID_ROOM", "missing")
+        return None, None, ("MISSING_OR_INVALID_ROOM", "missing")
     if document.get("topic") != TOPIC_MAP[kind]:
-        return reject("WRONG_TOPIC", "malformed")
+        return None, None, ("WRONG_TOPIC", "malformed")
+    return kind, rack_id, None
+
+
+def _validate_metrics(payload, kind, thresholds):
     metrics = payload.get("metrics")
     if not isinstance(metrics, dict):
-        return reject("MISSING_METRICS", "missing")
+        return None, ("MISSING_METRICS", "missing")
     units = payload.get("units")
     if units is not None:
         declared = units if isinstance(units, dict) else {"units": units}
         for metric, unit in declared.items():
             if unit != CANONICAL_UNITS.get(metric):
-                return reject(f"INCONSISTENT_UNIT:{metric}", "inconsistent_unit")
+                return None, (f"INCONSISTENT_UNIT:{metric}", "inconsistent_unit")
     numbers = {}
     for name in REQUIRED[kind]:
         value = metrics.get(name)
         if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
-            return reject(f"MISSING_METRIC:{name}", "missing")
+            return None, (f"MISSING_METRIC:{name}", "missing")
         bounds = thresholds.get((kind, name))
         if not bounds:
             raise RuntimeError(f"No master threshold for {kind}.{name}")
         if not math.isfinite(value) or value < bounds["critical_min"] or value > bounds["critical_max"]:
-            return reject(f"OUT_OF_RANGE:{name}", "out_of_range")
+            return None, (f"OUT_OF_RANGE:{name}", "out_of_range")
         numbers[name] = float(value)
     if kind == "crac" and metrics.get("status") not in ("RUNNING", "STANDBY"):
-        return reject("MISSING_OR_INVALID_STATUS", "missing")
-    return {"source_id": str(document["_id"]), "device_id": device_id, "kind": kind,
-            "rack_id": rack_id, "timestamp": instant, **numbers}, None
+        return None, ("MISSING_OR_INVALID_STATUS", "missing")
+    return numbers, None
+
+
+def _decode_record(document, devices, racks, thresholds):
+    raw, payload, failure = _parse_payload(document)
+    source_id = str(document["_id"])
+    if failure:
+        return None, RejectionRecord(source_id, None, None, raw, failure, "malformed"), raw
+    device_id = payload.get("device_id")
+    instant = _parse_timestamp(payload.get("timestamp"))
+    safe_device_id = device_id if isinstance(device_id, str) else None
+
+    def reject(reason, category):
+        return None, RejectionRecord(source_id, safe_device_id, instant, raw, reason, category), raw
+
+    kind, rack_id, failure = _validate_identity(payload, document, devices, racks, instant)
+    if failure:
+        return reject(*failure)
+    numbers, failure = _validate_metrics(payload, kind, thresholds)
+    if failure:
+        return reject(*failure)
+    return {"source_id": source_id, "device_id": device_id, "kind": kind,
+            "rack_id": rack_id, "timestamp": instant, **numbers}, None, raw
+
+
+def decode_record(document, devices, racks, thresholds):
+    """Return a validated fact or rejection; preserve the public two-value result."""
+    row, rejection, _ = _decode_record(document, devices, racks, thresholds)
+    return row, rejection
 
 
 def counter_resets(frame):
@@ -138,12 +165,12 @@ def prepare(documents, devices, racks, thresholds, start, end):
     valid, rejected = [], []
     raw_by_id = {}
     for document in documents:
-        row, rejection = decode_record(document, devices, racks, thresholds)
+        row, rejection, raw = _decode_record(document, devices, racks, thresholds)
         if rejection:
             rejected.append(rejection)
         elif start <= row["timestamp"] < end:
             valid.append(row)
-            raw_by_id[row["source_id"]] = payload_text(document)
+            raw_by_id[row["source_id"]] = raw
     if not valid:
         return pd.DataFrame(), rejected
     frame = pd.DataFrame(valid).sort_values("source_id")

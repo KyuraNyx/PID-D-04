@@ -65,6 +65,25 @@ class Injector:
         if unknown:
             raise ValueError(f"unknown injection type(s) {sorted(unknown)}; valid: {sorted(self._handlers)}")
         self.events: list[dict] = []
+        self.dropout_events: list[dict] = []
+
+    def record_dropout(self, device_id: str, started_at: datetime, duration_s: float,
+                       window_start_s: int | None = None) -> None:
+        """Record an injected device heartbeat outage in the ground-truth audit log."""
+        if window_start_s is not None and any(
+            ev.get("device_id") == device_id and ev.get("window_start_s") == window_start_s
+            for ev in self.dropout_events
+        ):
+            return
+        entry = {
+            "injection_type": "heartbeat_dropout",
+            "device_id": device_id,
+            "started_at": started_at.isoformat(),
+            "duration_s": duration_s,
+        }
+        if window_start_s is not None:
+            entry["window_start_s"] = window_start_s
+        self.dropout_events.append(entry)
 
     def process(self, payload: dict, now: datetime) -> list[Emission]:
         if self.rng.random() >= self.dirty_rate:
@@ -93,6 +112,7 @@ class Injector:
             return 0
         doc = json.loads(path.read_text())
         self.events = list(doc["events"]) + self.events
+        self.dropout_events = list(doc.get("dropout_events", [])) + self.dropout_events
         return doc["total_messages"]
 
     def write_ground_truth(self, path: str | Path, total_messages: int) -> None:
@@ -107,6 +127,8 @@ class Injector:
             "total_messages": total_messages,
             "counts": counts,
             "events": self.events,
+            "dropout_count": len(self.dropout_events),
+            "dropout_events": self.dropout_events,
         }
         path = Path(path)
         tmp = path.with_suffix(path.suffix + ".tmp")
