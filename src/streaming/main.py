@@ -24,6 +24,9 @@ SCHEMA = T.StructType([
         T.StructField("inlet_temp_c", T.DoubleType()),
         T.StructField("outlet_temp_c", T.DoubleType()),
         T.StructField("power_kw", T.DoubleType()),
+        T.StructField("cpu_pct", T.DoubleType()),
+        T.StructField("mem_pct", T.DoubleType()),
+        T.StructField("fan_rpm", T.DoubleType()),
     ])),
 ])
 
@@ -54,13 +57,17 @@ ON CONFLICT (window_start) DO UPDATE SET
 """
 UPSERT_RACK_METRICS = """
 INSERT INTO streaming_rack_metrics
-    (rack_id, window_start, window_end, avg_inlet_temp_c, avg_outlet_temp_c, delta_t_c, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s, now())
+    (rack_id, window_start, window_end, avg_inlet_temp_c, avg_outlet_temp_c, delta_t_c,
+     avg_cpu_pct, avg_mem_pct, avg_fan_rpm, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now())
 ON CONFLICT (rack_id, window_start) DO UPDATE SET
     window_end = EXCLUDED.window_end,
     avg_inlet_temp_c = EXCLUDED.avg_inlet_temp_c,
     avg_outlet_temp_c = EXCLUDED.avg_outlet_temp_c,
     delta_t_c = EXCLUDED.delta_t_c,
+    avg_cpu_pct = EXCLUDED.avg_cpu_pct,
+    avg_mem_pct = EXCLUDED.avg_mem_pct,
+    avg_fan_rpm = EXCLUDED.avg_fan_rpm,
     updated_at = now()
 """
 UPSERT_LAST_SEEN = """
@@ -95,12 +102,15 @@ def hotspot_windows(parsed):
 
 
 def rack_minute_windows(parsed):
-    """Tumbling event-time minute window per rack for the live temperature panels."""
+    """Tumbling event-time minute window per rack for live server telemetry."""
     return (valid_server_metrics(parsed).withWatermark("event_time", "5 minutes")
         .groupBy(F.window("event_time", "1 minute"), "rack_id")
         .agg(F.avg("inlet").alias("avg_inlet_temp_c"),
              F.avg("outlet").alias("avg_outlet_temp_c"),
-             F.avg(F.col("outlet") - F.col("inlet")).alias("delta_t_c")))
+             F.avg(F.col("outlet") - F.col("inlet")).alias("delta_t_c"),
+             F.avg(F.when(F.col("metrics.cpu_pct").between(0, 100), F.col("metrics.cpu_pct"))).alias("avg_cpu_pct"),
+             F.avg(F.when(F.col("metrics.mem_pct").between(0, 100), F.col("metrics.mem_pct"))).alias("avg_mem_pct"),
+             F.avg(F.when(F.col("metrics.fan_rpm") >= 0, F.col("metrics.fan_rpm"))).alias("avg_fan_rpm")))
 
 
 def pue_windows(parsed):
@@ -156,7 +166,8 @@ def publish_hotspot_batch(batch, batch_id):
 
 def publish_rack_minute_batch(batch, batch_id):
     rows = [(r.rack_id, _utc(r.window.start), _utc(r.window.end),
-             r.avg_inlet_temp_c, r.avg_outlet_temp_c, r.delta_t_c) for r in batch.collect()]
+             r.avg_inlet_temp_c, r.avg_outlet_temp_c, r.delta_t_c,
+             r.avg_cpu_pct, r.avg_mem_pct, r.avg_fan_rpm) for r in batch.collect()]
     if not rows:
         return
     with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
@@ -213,7 +224,7 @@ def main():
              .getOrCreate())
     start_query(spark, TOPIC_MAP["server"], hotspot_windows, "update", publish_hotspot_batch, "hotspot")
     start_query(spark, TOPIC_MAP["server"], rack_minute_windows, "update",
-                publish_rack_minute_batch, "rack_minute", starting_offsets="latest")
+                publish_rack_minute_batch, "rack_minute_v2", starting_offsets="latest")
     start_query(spark, ",".join(TOPIC_MAP[k] for k in ("pdu", "crac")), pue_windows,
                 "update", publish_pue_batch, "pue")
     # Liveness only needs "now": replaying history would stamp devices with old last_seen and false-alarm.

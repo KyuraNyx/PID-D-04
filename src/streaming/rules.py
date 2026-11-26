@@ -2,12 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from constants import FACILITY_OVERHEAD_FACTOR
-
-
-# ASHRAE A1 recommended limit and the Delta-T ceiling from the assignment spec.
-HOTSPOT_INLET_C = 27.0
-HOTSPOT_DELTA_T_C = 20.0
+from constants import FACILITY_OVERHEAD_FACTOR, HOTSPOT_DELTA_T_C, HOTSPOT_INLET_C
 
 
 def is_hotspot(avg_inlet_temp_c: float, max_delta_t_c: float) -> bool:

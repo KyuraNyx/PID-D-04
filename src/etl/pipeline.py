@@ -14,7 +14,7 @@ import pandas as pd
 import psycopg
 from pymongo import MongoClient
 
-from constants import FACILITY_OVERHEAD_FACTOR, TOPIC_MAP
+from constants import FACILITY_OVERHEAD_FACTOR, HOTSPOT_DELTA_T_C, HOTSPOT_INLET_C, TOPIC_MAP
 
 log = logging.getLogger("warehouse_etl")
 
@@ -215,7 +215,7 @@ def load_hour(conn, hour, frame, rejected, racks, devices):
                         copy.write_row((device_keys[row.device_id], rack_keys[row.rack_id], time_key,
                                         row.minute.to_pydatetime(), row.avg_cpu_pct, row.avg_mem_pct,
                                         row.avg_inlet_temp_c, row.avg_outlet_temp_c, row.avg_fan_rpm,
-                                        bool(row.avg_inlet_temp_c > 27.0 or row.max_delta_t > 20.0)))
+                                        bool(row.avg_inlet_temp_c > HOTSPOT_INLET_C or row.max_delta_t > HOTSPOT_DELTA_T_C)))
             power = frame.loc[frame["kind"].isin(["pdu", "crac"])]
             hourly = power.groupby(["kind", "device_id"])["power_kw"].mean() if not power.empty else None
             expected = {kind: sum(d["device_type"] == kind for d in devices.values()) for kind in ("pdu", "crac")}

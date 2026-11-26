@@ -112,9 +112,15 @@ CREATE TABLE IF NOT EXISTS streaming_rack_metrics (
     avg_inlet_temp_c double precision NOT NULL,
     avg_outlet_temp_c double precision NOT NULL,
     delta_t_c double precision NOT NULL,
+    avg_cpu_pct double precision,
+    avg_mem_pct double precision,
+    avg_fan_rpm double precision,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (rack_id, window_start)
 );
+ALTER TABLE streaming_rack_metrics ADD COLUMN IF NOT EXISTS avg_cpu_pct double precision;
+ALTER TABLE streaming_rack_metrics ADD COLUMN IF NOT EXISTS avg_mem_pct double precision;
+ALTER TABLE streaming_rack_metrics ADD COLUMN IF NOT EXISTS avg_fan_rpm double precision;
 
 CREATE TABLE IF NOT EXISTS streaming_pue (
     window_start timestamptz NOT NULL,

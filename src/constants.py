@@ -5,3 +5,7 @@ TOPIC_MAP = {"server": "telemetry.servers", "pdu": "telemetry.pdus", "crac": "te
 
 # Facility power = overhead factor x (IT + cooling), per the assignment's PUE formula.
 FACILITY_OVERHEAD_FACTOR = 1.10
+
+# Common historical/streaming ASHRAE inlet and server Delta-T alert limits.
+HOTSPOT_INLET_C = 27.0
+HOTSPOT_DELTA_T_C = 20.0

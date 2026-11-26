@@ -14,7 +14,7 @@ import psycopg
 from bson.binary import Binary
 from pymongo import MongoClient, ReplaceOne
 
-from constants import FACILITY_OVERHEAD_FACTOR, TOPIC_MAP
+from constants import FACILITY_OVERHEAD_FACTOR, HOTSPOT_DELTA_T_C, HOTSPOT_INLET_C, TOPIC_MAP
 from simulator.generator import ROOM_ID, build_fleet, make_payload
 
 log = logging.getLogger("backfill")
@@ -115,7 +115,7 @@ def backfill_hour(conn, collection, hour, rack_keys, device_keys, time_keys):
                     device_keys[device.device_id], rack_keys[device.rack_id], time_key, instant,
                     metrics["cpu_pct"], metrics["mem_pct"], metrics["inlet_temp_c"],
                     metrics["outlet_temp_c"], metrics["fan_rpm"],
-                    metrics["inlet_temp_c"] > 27.0 or metrics["outlet_temp_c"] - metrics["inlet_temp_c"] > 20.0,
+                    metrics["inlet_temp_c"] > HOTSPOT_INLET_C or metrics["outlet_temp_c"] - metrics["inlet_temp_c"] > HOTSPOT_DELTA_T_C,
                 ))
             elif device.device_type == "pdu":
                 it_power_kw_minutes += metrics["power_kw"]

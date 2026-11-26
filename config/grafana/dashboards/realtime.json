@@ -401,7 +401,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "CPU (%) per Server",
+      "title": "CPU (%) per Rack (rata-rata 1 menit)",
       "gridPos": {
         "x": 0,
         "y": 19,
@@ -422,7 +422,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT f.minute_timestamp AS time, d.device_id AS metric, f.avg_cpu_pct AS value FROM fact_server_metrics f JOIN dim_device d USING (device_key) JOIN dim_rack r ON r.rack_key = f.rack_key WHERE $__timeFilter(f.minute_timestamp) AND r.rack_id IN ($rack) ORDER BY 1"
+          "rawSql": "SELECT window_start AS time, rack_id AS metric, avg_cpu_pct AS value FROM streaming_rack_metrics WHERE $__timeFilter(window_start) AND rack_id IN ($rack) ORDER BY 1"
         }
       ],
       "options": {
@@ -456,7 +456,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Memori / RAM (%) per Server",
+      "title": "Memori / RAM (%) per Rack (rata-rata 1 menit)",
       "gridPos": {
         "x": 8,
         "y": 19,
@@ -477,7 +477,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT f.minute_timestamp AS time, d.device_id AS metric, f.avg_mem_pct AS value FROM fact_server_metrics f JOIN dim_device d USING (device_key) JOIN dim_rack r ON r.rack_key = f.rack_key WHERE $__timeFilter(f.minute_timestamp) AND r.rack_id IN ($rack) ORDER BY 1"
+          "rawSql": "SELECT window_start AS time, rack_id AS metric, avg_mem_pct AS value FROM streaming_rack_metrics WHERE $__timeFilter(window_start) AND rack_id IN ($rack) ORDER BY 1"
         }
       ],
       "options": {
@@ -511,7 +511,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Fan RPM per Server",
+      "title": "Fan RPM per Rack (rata-rata 1 menit)",
       "gridPos": {
         "x": 16,
         "y": 19,
@@ -532,7 +532,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT f.minute_timestamp AS time, d.device_id AS metric, f.avg_fan_rpm AS value FROM fact_server_metrics f JOIN dim_device d USING (device_key) JOIN dim_rack r ON r.rack_key = f.rack_key WHERE $__timeFilter(f.minute_timestamp) AND r.rack_id IN ($rack) ORDER BY 1"
+          "rawSql": "SELECT window_start AS time, rack_id AS metric, avg_fan_rpm AS value FROM streaming_rack_metrics WHERE $__timeFilter(window_start) AND rack_id IN ($rack) ORDER BY 1"
         }
       ],
       "options": {

@@ -45,7 +45,7 @@ def main() -> None:
     gt_path = os.environ.get("GROUND_TRUTH_PATH", "dirty_injection_ground_truth.json")
     gt_flush_s = float(os.environ.get("GROUND_TRUTH_FLUSH_S", "10"))
     seed = os.environ.get("SIM_SEED")
-    dropout_interval_s = float(os.environ.get("SIM_DROPOUT_INTERVAL_S", "900"))
+    dropout_interval_s = float(os.environ.get("SIM_DROPOUT_INTERVAL_S", "1800"))
     dropout_duration_s = float(os.environ.get("SIM_DROPOUT_DURATION_S", "150"))
     dropout_device = os.environ.get("SIM_DROPOUT_DEVICE", "srv-r03-04")
     if dropout_interval_s <= 0 or not 0 <= dropout_duration_s < dropout_interval_s:

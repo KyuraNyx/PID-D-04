@@ -248,6 +248,12 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
                  if str(payload_of(d).get("rack_id", "")).startswith("RACK-TEST-")]
         collection.delete_many({"_id": {"$in": stale}})
     purge()
+    def rack_query_ready():
+        with psycopg.connect(PG_DSN) as conn:
+            return conn.execute("""SELECT EXISTS (SELECT 1 FROM streaming_rack_metrics
+                WHERE window_end >= now() - interval '1 minute' AND avg_cpu_pct IS NOT NULL
+                  AND avg_mem_pct IS NOT NULL AND avg_fan_rpm IS NOT NULL)""").fetchone()[0]
+    assert wait_for(rack_query_ready, 120, interval=2), "live rack-minute query has not started"
     now = datetime.now(timezone.utc).replace(microsecond=0)
     messages = []
     for rack, (inlet, outlet) in racks.items():
@@ -255,7 +261,8 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
             ts = (now - timedelta(seconds=second)).strftime(STAMP)
             messages.append((f"datacenter/rack/{rack}/server/srv-r01-01", {
                 "device_id": "srv-r01-01", "rack_id": rack, "device_type": "server", "timestamp": ts,
-                "metrics": {"cpu_pct": 50.0, "mem_pct": 50.0, "inlet_temp_c": inlet, "outlet_temp_c": outlet, "fan_rpm": 4000}}))
+                "metrics": {"cpu_pct": 50.0, "mem_pct": 60.0, "inlet_temp_c": inlet,
+                            "outlet_temp_c": outlet, "fan_rpm": 4000}}))
     try:
         publish_all(messages)
         def alerts():
@@ -268,15 +275,16 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
         assert found["RACK-TEST-DELTA"][1] == pytest.approx(24.0)
         def rack_minutes():
             with psycopg.connect(PG_DSN) as conn:
-                return {rack: (inlet, outlet, delta, end - start) for rack, inlet, outlet, delta, start, end
+                return {rack: (inlet, outlet, delta, cpu, mem, fan, end - start)
+                        for rack, inlet, outlet, delta, cpu, mem, fan, start, end
                         in conn.execute("""SELECT rack_id, avg_inlet_temp_c, avg_outlet_temp_c, delta_t_c,
-                            window_start, window_end FROM streaming_rack_metrics
-                            WHERE rack_id LIKE 'RACK-TEST-%'""")}
+                            avg_cpu_pct, avg_mem_pct, avg_fan_rpm, window_start, window_end
+                            FROM streaming_rack_metrics WHERE rack_id LIKE 'RACK-TEST-%'""")}
         minutes = wait_for(lambda: len(rack_minutes()) == 2 and rack_minutes(), 120, interval=2)
         assert minutes, "Spark produced no per-rack one-minute temperature windows"
-        assert minutes["RACK-TEST-INLET"][:3] == pytest.approx((31.0, 40.0, 9.0))
-        assert minutes["RACK-TEST-DELTA"][:3] == pytest.approx((22.0, 46.0, 24.0))
-        assert all(span == timedelta(minutes=1) for *_, span in minutes.values())
+        assert minutes["RACK-TEST-INLET"][:6] == pytest.approx((31.0, 40.0, 9.0, 50.0, 60.0, 4000.0))
+        assert minutes["RACK-TEST-DELTA"][:6] == pytest.approx((22.0, 46.0, 24.0, 50.0, 60.0, 4000.0))
+        assert all(values[-1] == timedelta(minutes=1) for values in minutes.values())
     finally:
         wait_for(lambda: False, 3)  # let in-flight Kafka records land in Mongo before purging them
         purge()
