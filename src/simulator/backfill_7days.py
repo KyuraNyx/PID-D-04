@@ -14,6 +14,7 @@ import psycopg
 from bson.binary import Binary
 from pymongo import MongoClient, ReplaceOne
 
+from constants import FACILITY_OVERHEAD_FACTOR, TOPIC_MAP
 from simulator.generator import ROOM_ID, build_fleet, make_payload
 
 log = logging.getLogger("backfill")
@@ -62,7 +63,7 @@ def seed_dimensions(conn, start):
                  rack_keys[device.rack_id] if device.rack_id else None,
                  device.room_id, f"simulated-{device.device_type}",
                  int(device.device_id[-2:]) if device.device_type == "server" else None,
-                 {"server": 0.5, "pdu": 6.0, "crac": 18.0}[device.device_type])
+                 {"server": 0.5, "pdu": 6.0, "crac": 3.0}[device.device_type])
                 for device in FLEET
             ])
             cur.execute("SELECT device_key, device_id FROM dim_device")
@@ -99,7 +100,7 @@ def backfill_hour(conn, collection, hour, rack_keys, device_keys, time_keys):
             surge_every = 3 if 8 <= hour.hour < 17 else 10
             payload = make_payload(device, instant, rng, surge_every)
             encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            topic = {"server": "telemetry.servers", "pdu": "telemetry.pdus", "crac": "telemetry.cracs"}[device.device_type]
+            topic = TOPIC_MAP[device.device_type]
             raw.append({
                 "_id": f"backfill:{device.device_id}:{payload['timestamp']}",
                 "source": "backfill", "topic": topic, "partition": -1,
@@ -124,7 +125,7 @@ def backfill_hour(conn, collection, hour, rack_keys, device_keys, time_keys):
     archive_hour(collection, raw)
     it_kwh = it_power_kw_minutes / 60
     cooling_kwh = cooling_power_kw_minutes / 60
-    facility_kwh = 1.10 * (it_kwh + cooling_kwh)
+    facility_kwh = FACILITY_OVERHEAD_FACTOR * (it_kwh + cooling_kwh)
     with conn.transaction():
         with conn.cursor() as cur:
             with cur.copy("""COPY backfill_server_stage

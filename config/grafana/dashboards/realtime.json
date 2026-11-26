@@ -62,7 +62,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(DISTINCT rack_id) AS \"Rack dalam hotspot\" FROM alert_hotspot WHERE window_end > now() - interval '10 minutes' AND rack_id IN ($rack)"
+          "rawSql": "SELECT count(DISTINCT rack_id) AS \"Rack dalam hotspot\" FROM alert_hotspot WHERE status = 'ACTIVE' AND window_end > now() - interval '10 minutes' AND rack_id IN ($rack)"
         }
       ],
       "options": {
@@ -151,7 +151,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT avg(avg_inlet_temp_c) AS \"Inlet\" FROM fact_server_metrics WHERE minute_timestamp = (SELECT max(minute_timestamp) FROM fact_server_metrics WHERE minute_timestamp <= now())"
+          "rawSql": "SELECT avg(avg_inlet_temp_c) AS \"Inlet\" FROM streaming_rack_metrics WHERE window_end = (SELECT max(window_end) FROM streaming_rack_metrics)"
         }
       ],
       "options": {
@@ -220,7 +220,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT avg(avg_outlet_temp_c - avg_inlet_temp_c) AS \"Delta-T\" FROM fact_server_metrics WHERE minute_timestamp = (SELECT max(minute_timestamp) FROM fact_server_metrics WHERE minute_timestamp <= now())"
+          "rawSql": "SELECT avg(delta_t_c) AS \"Delta-T\" FROM streaming_rack_metrics WHERE window_end = (SELECT max(window_end) FROM streaming_rack_metrics)"
         }
       ],
       "options": {
@@ -289,7 +289,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT r.rack_id AS \"Rack\", avg(f.avg_inlet_temp_c) AS \"Inlet\", avg(f.avg_outlet_temp_c) AS \"Outlet\" FROM fact_server_metrics f JOIN dim_rack r USING (rack_key) WHERE f.minute_timestamp = (SELECT max(minute_timestamp) FROM fact_server_metrics WHERE minute_timestamp <= now()) AND r.rack_id IN ($rack) GROUP BY r.rack_id ORDER BY r.rack_id"
+          "rawSql": "SELECT rack_id AS \"Rack\", avg_inlet_temp_c AS \"Inlet\", avg_outlet_temp_c AS \"Outlet\" FROM streaming_rack_metrics WHERE window_end = (SELECT max(window_end) FROM streaming_rack_metrics) AND rack_id IN ($rack) ORDER BY rack_id"
         }
       ],
       "options": {
@@ -337,7 +337,7 @@
     {
       "id": 5,
       "type": "status-history",
-      "title": "Heatmap Termal Rack (inlet, rata-rata 5 menit; hijau <27, kuning 27-30, merah >30)",
+      "title": "Heatmap Termal Rack (inlet, rata-rata 1 menit; hijau <27, kuning 27-30, merah >30)",
       "gridPos": {
         "x": 0,
         "y": 12,
@@ -358,7 +358,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT $__timeGroup(f.minute_timestamp, '5m') AS time, r.rack_id AS metric, avg(f.avg_inlet_temp_c) AS inlet FROM fact_server_metrics f JOIN dim_rack r USING (rack_key) WHERE $__timeFilter(f.minute_timestamp) AND r.rack_id IN ($rack) GROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT window_start AS time, rack_id AS metric, avg_inlet_temp_c AS inlet FROM streaming_rack_metrics WHERE $__timeFilter(window_start) AND rack_id IN ($rack) ORDER BY 1"
         }
       ],
       "options": {
@@ -586,7 +586,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT window_start AS \"Window Start\", window_end AS \"Window End\", rack_id AS \"Rack\", avg_inlet_temp_c AS \"Avg Inlet (C)\", max_delta_t_c AS \"Max Delta-T (C)\", updated_at AS \"Diperbarui\" FROM alert_hotspot WHERE rack_id IN ($rack) ORDER BY window_start DESC LIMIT 50"
+          "rawSql": "SELECT window_start AS \"Window Start\", window_end AS \"Window End\", rack_id AS \"Rack\", status AS \"Status\", avg_inlet_temp_c AS \"Avg Inlet (C)\", max_delta_t_c AS \"Max Delta-T (C)\", resolved_at AS \"Resolved\", updated_at AS \"Diperbarui\" FROM alert_hotspot WHERE rack_id IN ($rack) ORDER BY window_start DESC LIMIT 50"
         }
       ],
       "options": {
@@ -686,6 +686,83 @@
           }
         ]
       }
+    },
+    {
+      "id": 10,
+      "type": "gauge",
+      "title": "PUE Real-Time (streaming_pue, window 5 menit)",
+      "gridPos": {"x": 0, "y": 36, "w": 8, "h": 8},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT pue_ratio AS \"PUE\" FROM streaming_pue ORDER BY window_start DESC LIMIT 1"
+        }
+      ],
+      "options": {
+        "showThresholdLabels": true,
+        "showThresholdMarkers": true,
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "min": 1,
+          "max": 2,
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 1.5},
+              {"color": "red", "value": 1.8}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "PUE = 1.10 x (1 + kW pendingin / kW IT), dihitung Spark Streaming; window 5 menit, slide 1 menit."
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Tren PUE (streaming_pue)",
+      "gridPos": {"x": 8, "y": 36, "w": 16, "h": 8},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT window_start AS time, pue_ratio AS \"PUE\" FROM streaming_pue WHERE $__timeFilter(window_start) ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {"defaults": {"decimals": 2, "min": 1}, "overrides": []}
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Alert Heartbeat Perangkat Senyap (alert_device_heartbeat, > 2 menit tanpa telemetri)",
+      "gridPos": {"x": 0, "y": 44, "w": 24, "h": 7},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-postgresql-datasource", "uid": "dw-postgres"},
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT alert_time AS \"Alert\", device_id AS \"Perangkat\", status AS \"Status\", last_seen AS \"Terakhir Terlihat\", resolved_at AS \"Pulih\" FROM alert_device_heartbeat ORDER BY alert_time DESC LIMIT 20"
+        }
+      ],
+      "options": {"showHeader": true, "cellHeight": "sm"}
     }
   ]
 }

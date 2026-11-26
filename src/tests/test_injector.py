@@ -64,10 +64,56 @@ def test_out_of_range_injection_corrupts_one_metric_beyond_physical_limits():
 
 def test_live_payload_never_carries_debug_flags():
     clean_keys = set(clean())
-    for kind in ("out_of_range", "missing", "duplicate"):
+    for kind in ("out_of_range", "missing", "duplicate", "inconsistent_unit", "counter_reset"):
         for e in only(kind).process(clean(), NOW):
-            assert set(e.payload) <= clean_keys
+            # "units" is sender metadata a real device could send; it never says the record is dirty.
+            assert set(e.payload) <= clean_keys | {"units"}
             assert set(e.payload["metrics"]) <= set(clean()["metrics"])
+
+
+def test_inconsistent_unit_converts_one_metric_and_declares_the_unit():
+    seen = set()
+    for device in build_fleet():
+        for seed in range(10):
+            inj = only("inconsistent_unit", seed=seed)
+            p = clean(device=device)
+            out = inj.process(copy.deepcopy(p), NOW)
+            assert len(out) == 1
+            ev = inj.events[0]
+            metric, unit = ev["parameters"]["metric"], ev["parameters"]["unit"]
+            assert out[0].payload["units"] == {metric: unit}
+            changed = [k for k in p["metrics"] if out[0].payload["metrics"][k] != p["metrics"][k]]
+            assert changed == [metric]
+            original = p["metrics"][metric]
+            expected = round(original * 9 / 5 + 32, 1) if unit == "degF" else round(original * 1000, 1)
+            assert out[0].payload["metrics"][metric] == expected
+            seen.add(unit)
+    assert seen == {"degF", "W"}
+
+
+def test_counter_reset_zeroes_uptime_and_skips_devices_without_the_counter():
+    inj = only("counter_reset")
+    p = clean()
+    out = inj.process(copy.deepcopy(p), NOW)
+    assert p["metrics"]["uptime_s"] > 0
+    assert out[0].payload["metrics"]["uptime_s"] == 0
+    assert {k: v for k, v in out[0].payload["metrics"].items() if k != "uptime_s"} == \
+        {k: v for k, v in p["metrics"].items() if k != "uptime_s"}
+    assert inj.events[0]["parameters"] == {"metric": "uptime_s", "original_value": p["metrics"]["uptime_s"], "injected_value": 0}
+
+    pdu = next(d for d in build_fleet() if d.device_type == "pdu")
+    inj = only("counter_reset")
+    untouched = clean(device=pdu)
+    assert [e.payload for e in inj.process(copy.deepcopy(untouched), NOW)] == [untouched]
+    assert inj.events == []
+
+
+def test_injection_never_mutates_the_payload_passed_in():
+    for kind in ("out_of_range", "missing", "duplicate", "inconsistent_unit", "counter_reset"):
+        p = clean()
+        snapshot = copy.deepcopy(p)
+        only(kind).process(p, NOW)
+        assert p == snapshot, kind
 
 
 def test_missing_injection_nulls_or_drops_exactly_one_metric():
@@ -112,7 +158,7 @@ def test_ground_truth_file_matches_anomalies_actually_present_in_the_stream(tmp_
             total += 1
             stream.extend(e.payload for e in inj.process(make_payload(d, now, rng), now))
 
-    seen, dups, oor, miss = set(), 0, 0, 0
+    seen, dups, oor, miss, unit, reset = set(), 0, 0, 0, 0, 0
     for p in stream:
         key = (p["device_id"], p["timestamp"])
         if key in seen:
@@ -121,6 +167,10 @@ def test_ground_truth_file_matches_anomalies_actually_present_in_the_stream(tmp_
         seen.add(key)
         if set(p["metrics"]) != schema[p["device_type"]] or None in p["metrics"].values():
             miss += 1
+        elif "units" in p:
+            unit += 1
+        elif p["metrics"].get("uptime_s") == 0:
+            reset += 1
         elif out_of_range(p):
             oor += 1
 
@@ -129,8 +179,9 @@ def test_ground_truth_file_matches_anomalies_actually_present_in_the_stream(tmp_
     gt = json.loads(path.read_text())
     assert gt["dirty_rate"] == 0.05
     assert gt["total_messages"] == total == 3300
-    assert gt["counts"] == {"out_of_range": oor, "missing": miss, "duplicate": dups}
-    assert len(gt["events"]) == oor + miss + dups
+    assert gt["counts"] == {"out_of_range": oor, "missing": miss, "duplicate": dups,
+                            "inconsistent_unit": unit, "counter_reset": reset}
+    assert len(gt["events"]) == oor + miss + dups + unit + reset
     assert 0.03 < len(gt["events"]) / total < 0.07
     assert {"injection_type", "device_id", "timestamp", "injected_at", "parameters"} <= set(gt["events"][0])
 
@@ -148,7 +199,7 @@ def test_ground_truth_survives_simulator_restart(tmp_path):
 
     gt = json.loads(path.read_text())
     assert gt["total_messages"] == 15
-    assert gt["counts"] == {"out_of_range": 1, "missing": 0, "duplicate": 1}
+    assert gt["counts"] == {"out_of_range": 1, "missing": 0, "duplicate": 1, "inconsistent_unit": 0, "counter_reset": 0}
     assert len(gt["events"]) == 2
 
 

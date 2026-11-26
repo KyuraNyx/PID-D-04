@@ -1,6 +1,6 @@
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from simulator.generator import build_fleet, make_payload
 
@@ -37,7 +37,7 @@ def test_server_payload_matches_spec_schema():
     assert p["rack_id"] == "RACK-01"
     assert p["device_type"] == "server"
     assert p["timestamp"] == "2026-11-18T13:30:00Z"
-    assert set(p["metrics"]) == {"cpu_pct", "mem_pct", "inlet_temp_c", "outlet_temp_c", "fan_rpm"}
+    assert set(p["metrics"]) == {"cpu_pct", "mem_pct", "inlet_temp_c", "outlet_temp_c", "fan_rpm", "uptime_s"}
 
 
 def test_pdu_and_crac_payload_schema():
@@ -76,12 +76,32 @@ def test_clean_values_stay_within_spec_normal_ranges():
                 # Clean data must never trip the hotspot rule (Delta-T > 20).
                 assert m["outlet_temp_c"] - m["inlet_temp_c"] <= 20.0
             elif d.device_type == "pdu":
-                assert 2.0 <= m["power_kw"] <= 6.0
-                assert 10.0 <= m["current_a"] <= 26.0
+                assert 3.5 <= m["power_kw"] <= 5.0
+                assert 14.5 <= m["current_a"] <= 22.8
                 assert 220.0 <= m["voltage_v"] <= 240.0
             else:
                 assert 16.0 <= m["supply_temp_c"] <= 20.0
-                assert 10.0 <= m["power_kw"] <= 18.0
+                assert 1.5 <= m["power_kw"] <= 2.5
+
+
+def test_uptime_counter_is_cumulative_and_never_resets_in_clean_data():
+    dev = next(d for d in build_fleet() if d.device_id == "srv-r01-01")
+    rng = random.Random(5)
+    samples = [make_payload(dev, NOW + timedelta(seconds=10 * i), rng)["metrics"]["uptime_s"] for i in range(20)]
+    assert samples[0] > 0
+    assert all(b - a == 10 for a, b in zip(samples, samples[1:]))
+
+
+def test_facility_pue_stays_within_expected_band_for_any_clean_hour():
+    fleet = build_fleet()
+    rng = random.Random(9)
+    for _ in range(300):
+        power = {"pdu": 0.0, "crac": 0.0}
+        for d in fleet:
+            if d.device_type in power:
+                power[d.device_type] += make_payload(d, NOW, rng)["metrics"]["power_kw"]
+        pue = 1.10 * (power["pdu"] + power["crac"]) / power["pdu"]
+        assert 1.26 <= pue <= 1.50, pue  # analytic bounds: 1.265 .. 1.493
 
 
 def test_hpc_rack_surges_above_ashrae_only_in_surge_blocks():

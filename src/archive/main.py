@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from bson.binary import Binary
 from confluent_kafka import Consumer, KafkaException
 from pymongo import MongoClient, UpdateOne
+from constants import TOPIC_MAP
+
 
 log = logging.getLogger("archive")
-TOPICS = ("telemetry.servers", "telemetry.pdus", "telemetry.cracs")
+TOPICS = tuple(TOPIC_MAP.values())
 
 
 def event_timestamp(value):

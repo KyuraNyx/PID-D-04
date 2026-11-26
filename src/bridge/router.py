@@ -1,11 +1,7 @@
 """Pure MQTT-topic -> Kafka-message routing; no broker I/O."""
 from dataclasses import dataclass
 
-KAFKA_TOPICS = {
-    "server": "telemetry.servers",
-    "pdu": "telemetry.pdus",
-    "cracs": "telemetry.cracs",
-}
+from constants import TOPIC_MAP
 
 
 @dataclass(frozen=True)
@@ -24,9 +20,9 @@ def route(mqtt_topic: str, payload: bytes) -> KafkaMessage | None:
     """
     parts = mqtt_topic.split("/")
     if len(parts) == 5 and parts[:2] == ["datacenter", "rack"] and parts[3] in ("server", "pdu"):
-        kafka_topic = KAFKA_TOPICS[parts[3]]
+        kafka_topic = TOPIC_MAP[parts[3]]
     elif len(parts) == 4 and parts[:3] == ["datacenter", "facility", "crac"]:
-        kafka_topic = KAFKA_TOPICS["cracs"]
+        kafka_topic = TOPIC_MAP["crac"]
     else:
         return None
     return KafkaMessage(kafka_topic, parts[-1].encode(), payload)

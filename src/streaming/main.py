@@ -1,14 +1,20 @@
-"""Event-time rack hotspot detection; update-mode windows publish immediately."""
-import json
+"""Event-time streaming analytics: rack hotspot alerts (with recovery), rolling PUE, device liveness."""
 import logging
 import os
+import threading
 from datetime import timezone
 
 import psycopg
-from confluent_kafka import Producer
 from pyspark.sql import SparkSession, functions as F, types as T
 
-log = logging.getLogger("hotspot")
+from constants import TOPIC_MAP
+
+import ddl
+import watchdog
+from rules import HotspotWindow, hotspot_actions, rolling_pue
+from sink import publish
+
+log = logging.getLogger("streaming")
 SCHEMA = T.StructType([
     T.StructField("device_id", T.StringType()),
     T.StructField("rack_id", T.StringType()),
@@ -17,21 +23,12 @@ SCHEMA = T.StructType([
     T.StructField("metrics", T.StructType([
         T.StructField("inlet_temp_c", T.DoubleType()),
         T.StructField("outlet_temp_c", T.DoubleType()),
+        T.StructField("power_kw", T.DoubleType()),
     ])),
 ])
 
-CREATE_TABLE = """
-CREATE TABLE IF NOT EXISTS alert_hotspot (
-    rack_id text NOT NULL,
-    window_start timestamptz NOT NULL,
-    window_end timestamptz NOT NULL,
-    avg_inlet_temp_c double precision NOT NULL,
-    max_delta_t_c double precision NOT NULL,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (rack_id, window_start)
-)
-"""
-UPSERT = """
+# Status is deliberately not touched on conflict: a window already resolved stays resolved.
+UPSERT_ALERT = """
 INSERT INTO alert_hotspot
     (rack_id, window_start, window_end, avg_inlet_temp_c, max_delta_t_c, updated_at)
 VALUES (%s, %s, %s, %s, %s, now())
@@ -40,80 +37,194 @@ ON CONFLICT (rack_id, window_start) DO UPDATE SET
     max_delta_t_c = EXCLUDED.max_delta_t_c,
     updated_at = now()
 """
+RESOLVE_ALERTS = """
+UPDATE alert_hotspot SET status = 'RESOLVED', resolved_at = now(), updated_at = now()
+WHERE rack_id = %s AND status = 'ACTIVE' AND window_start <= %s
+"""
+UPSERT_PUE = """
+INSERT INTO streaming_pue
+    (window_start, window_end, total_it_kw, total_cooling_kw, pue_ratio, updated_at)
+VALUES (%s, %s, %s, %s, %s, now())
+ON CONFLICT (window_start) DO UPDATE SET
+    window_end = EXCLUDED.window_end,
+    total_it_kw = EXCLUDED.total_it_kw,
+    total_cooling_kw = EXCLUDED.total_cooling_kw,
+    pue_ratio = EXCLUDED.pue_ratio,
+    updated_at = now()
+"""
+UPSERT_RACK_METRICS = """
+INSERT INTO streaming_rack_metrics
+    (rack_id, window_start, window_end, avg_inlet_temp_c, avg_outlet_temp_c, delta_t_c, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, now())
+ON CONFLICT (rack_id, window_start) DO UPDATE SET
+    window_end = EXCLUDED.window_end,
+    avg_inlet_temp_c = EXCLUDED.avg_inlet_temp_c,
+    avg_outlet_temp_c = EXCLUDED.avg_outlet_temp_c,
+    delta_t_c = EXCLUDED.delta_t_c,
+    updated_at = now()
+"""
+UPSERT_LAST_SEEN = """
+INSERT INTO device_last_seen (device_id, last_seen) VALUES (%s, LEAST(%s, now()))
+ON CONFLICT (device_id) DO UPDATE SET last_seen = GREATEST(device_last_seen.last_seen, EXCLUDED.last_seen)
+"""
 
 
-def hotspot_windows(kafka):
-    """Validate fields before aggregation so bad simulator data cannot fabricate alerts."""
+def parse(kafka):
+    """Decode records; unparseable ones have NULL fields and are dropped by the downstream filters."""
     parsed = kafka.select(F.from_json(F.col("value").cast("string"), SCHEMA).alias("p")).select("p.*")
-    valid = (parsed.withColumn("event_time", F.to_timestamp("timestamp"))
-        .withColumn("inlet", F.col("metrics.inlet_temp_c"))
-        .withColumn("outlet", F.col("metrics.outlet_temp_c"))
-        .filter((F.col("device_type") == "server") & F.col("rack_id").isNotNull()
-            & F.col("event_time").isNotNull()
-            & F.col("inlet").between(0.0, 60.0)
-            & F.col("outlet").between(0.0, 80.0)))
-    return (valid.withWatermark("event_time", "5 minutes")
+    return (parsed.withColumn("event_time", F.to_timestamp("timestamp"))
+            .withColumn("inlet", F.col("metrics.inlet_temp_c"))
+            .withColumn("outlet", F.col("metrics.outlet_temp_c"))
+            .withColumn("power_kw", F.col("metrics.power_kw")))
+
+
+def valid_server_metrics(parsed):
+    """Exclude invalid telemetry from both rack temperature and hotspot windows."""
+    return parsed.filter((F.col("device_type") == "server") & F.col("rack_id").isNotNull()
+        & F.col("event_time").isNotNull()
+        & F.col("inlet").between(0.0, 60.0)
+        & F.col("outlet").between(0.0, 80.0))
+
+
+def hotspot_windows(parsed):
+    """Emit updated 5-minute windows, including cool ones that resolve an alert."""
+    return (valid_server_metrics(parsed).withWatermark("event_time", "5 minutes")
         .groupBy(F.window("event_time", "5 minutes", "1 minute"), "rack_id")
         .agg(F.avg("inlet").alias("avg_inlet_temp_c"),
-             F.max(F.col("outlet") - F.col("inlet")).alias("max_delta_t_c"))
-        .filter((F.col("avg_inlet_temp_c") > 27.0) | (F.col("max_delta_t_c") > 20.0)))
+             F.max(F.col("outlet") - F.col("inlet")).alias("max_delta_t_c")))
 
 
-def publish_batch(batch, batch_id):
+def rack_minute_windows(parsed):
+    """Tumbling event-time minute window per rack for the live temperature panels."""
+    return (valid_server_metrics(parsed).withWatermark("event_time", "5 minutes")
+        .groupBy(F.window("event_time", "1 minute"), "rack_id")
+        .agg(F.avg("inlet").alias("avg_inlet_temp_c"),
+             F.avg("outlet").alias("avg_outlet_temp_c"),
+             F.avg(F.col("outlet") - F.col("inlet")).alias("delta_t_c")))
+
+
+def pue_windows(parsed):
+    """Facility kW per window = sum over devices of each device's mean power.
+
+    A raw sum over samples would scale with the publish rate; mean-per-device times device count is
+    the same sum with the sampling rate cancelled out.
+    """
+    valid = parsed.filter(F.col("device_type").isin("pdu", "crac") & F.col("event_time").isNotNull()
+        & F.col("device_id").isNotNull() & F.col("power_kw").between(0.0, 50.0))
+    pdu, crac = F.col("device_type") == "pdu", F.col("device_type") == "crac"
+    agg = (valid.withWatermark("event_time", "5 minutes")
+        .groupBy(F.window("event_time", "5 minutes", "1 minute"))
+        .agg(F.avg(F.when(pdu, F.col("power_kw"))).alias("avg_it"),
+             F.approx_count_distinct(F.when(pdu, F.col("device_id"))).alias("n_pdu"),
+             F.avg(F.when(crac, F.col("power_kw"))).alias("avg_cooling"),
+             F.approx_count_distinct(F.when(crac, F.col("device_id"))).alias("n_crac")))
+    return (agg.withColumn("total_it_kw", F.col("avg_it") * F.col("n_pdu"))
+        .withColumn("total_cooling_kw", F.col("avg_cooling") * F.col("n_crac"))
+        .filter((F.col("total_it_kw") > 0) & F.col("total_cooling_kw").isNotNull()))
+
+
+def _utc(naive):
+    return naive.replace(tzinfo=timezone.utc)  # session timezone is UTC
+
+
+def publish_hotspot_batch(batch, batch_id):
     # foreachBatch runs on the driver; rack/window cardinality is bounded by watermark.
-    rows = batch.collect()
-    if not rows:
-        return
-    producer = Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"], "enable.idempotence": True})
-    errors = []
-
-    def delivered(error, _message):
-        if error:
-            errors.append(error)
-
+    actions = hotspot_actions([
+        HotspotWindow(r.rack_id, _utc(r.window.start), _utc(r.window.end),
+                      r.avg_inlet_temp_c, r.max_delta_t_c)
+        for r in batch.collect()])
+    events = []
     with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
         with conn.cursor() as cur:
-            for row in rows:
-                start = row.window.start.replace(tzinfo=timezone.utc)
-                end = row.window.end.replace(tzinfo=timezone.utc)
-                cur.execute(UPSERT, (row.rack_id, start, end,
-                                     row.avg_inlet_temp_c, row.max_delta_t_c))
-        # Commit PostgreSQL before Kafka: retrying an incomplete batch upserts the same row.
-    for row in rows:
-        event = {
-            "rack_id": row.rack_id,
-            "window_start": row.window.start.replace(tzinfo=timezone.utc).isoformat(),
-            "window_end": row.window.end.replace(tzinfo=timezone.utc).isoformat(),
-            "avg_inlet_temp_c": row.avg_inlet_temp_c,
-            "max_delta_t_c": row.max_delta_t_c,
-        }
-        producer.produce("alerts.hotspot", key=row.rack_id.encode(),
-                         value=json.dumps(event).encode(), on_delivery=delivered)
-        producer.poll(0)
-    if producer.flush(10) or errors:
-        raise RuntimeError(f"Kafka alert delivery failed: {errors}")
-    log.info("batch=%d alerts=%d", batch_id, len(rows))
+            for a in actions:
+                w = a.window
+                if a.kind == "ALERT":
+                    cur.execute(UPSERT_ALERT, (w.rack_id, w.start, w.end, w.avg_inlet_temp_c, w.max_delta_t_c))
+                    events.append(("alerts.hotspot", w.rack_id, {
+                        "rack_id": w.rack_id, "status": "ACTIVE",
+                        "window_start": w.start.isoformat(), "window_end": w.end.isoformat(),
+                        "avg_inlet_temp_c": w.avg_inlet_temp_c, "max_delta_t_c": w.max_delta_t_c}))
+                else:
+                    cur.execute(RESOLVE_ALERTS, (w.rack_id, w.start))
+                    if cur.rowcount:
+                        events.append(("alerts.hotspot", w.rack_id, {
+                            "rack_id": w.rack_id, "status": "RESOLVED", "event_time": w.end.isoformat()}))
+    # Postgres is committed first: retrying an incomplete batch re-applies the same idempotent updates.
+    publish(events)
+    log.info("hotspot batch=%d windows=%d events=%d", batch_id, len(actions), len(events))
+
+
+def publish_rack_minute_batch(batch, batch_id):
+    rows = [(r.rack_id, _utc(r.window.start), _utc(r.window.end),
+             r.avg_inlet_temp_c, r.avg_outlet_temp_c, r.delta_t_c) for r in batch.collect()]
+    if not rows:
+        return
+    with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
+        conn.cursor().executemany(UPSERT_RACK_METRICS, rows)
+    log.info("rack minute batch=%d windows=%d", batch_id, len(rows))
+
+
+def publish_pue_batch(batch, batch_id):
+    rows = [(_utc(r.window.start), _utc(r.window.end), r.total_it_kw, r.total_cooling_kw,
+             rolling_pue(r.total_it_kw, r.total_cooling_kw)) for r in batch.collect()]
+    if not rows:
+        return
+    with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
+        conn.cursor().executemany(UPSERT_PUE, rows)
+    publish([("telemetry.pue", start.isoformat(), {
+        "window_start": start.isoformat(), "window_end": end.isoformat(),
+        "total_it_kw": it, "total_cooling_kw": cooling, "pue_ratio": pue})
+        for start, end, it, cooling, pue in rows])
+    log.info("pue batch=%d windows=%d", batch_id, len(rows))
+
+
+def record_last_seen_batch(batch, batch_id):
+    rows = (batch.filter(F.col("device_id").isNotNull() & F.col("event_time").isNotNull())
+            .groupBy("device_id").agg(F.max("event_time").alias("last_seen")).collect())
+    if not rows:
+        return
+    with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
+        conn.cursor().executemany(UPSERT_LAST_SEEN, [(r.device_id, _utc(r.last_seen)) for r in rows])
+
+
+def start_query(spark, topics, transform, mode, sink, name, starting_offsets="earliest"):
+    """One query per concern, each with its own subscription and checkpoint (state is not shareable)."""
+    source = (spark.readStream.format("kafka")
+              .option("kafka.bootstrap.servers", os.environ["KAFKA_BOOTSTRAP"])
+              .option("subscribe", topics)
+              .option("startingOffsets", starting_offsets)
+              .option("maxOffsetsPerTrigger", "5000")
+              .load())
+    root = os.environ.get("SPARK_CHECKPOINT_ROOT", "/checkpoints")
+    return (transform(parse(source)).writeStream.outputMode(mode)
+            .option("checkpointLocation", f"{root}/{name}")
+            .trigger(processingTime="1 second")
+            .foreachBatch(sink).queryName(name).start())
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
-        conn.execute(CREATE_TABLE)
-    spark = (SparkSession.builder.appName("rack-hotspot")
+        for statement in ddl.STATEMENTS:
+            conn.execute(statement)
+    spark = (SparkSession.builder.appName("datacenter-streaming")
              .config("spark.sql.session.timeZone", "UTC")
              .config("spark.sql.shuffle.partitions", "4")
              .getOrCreate())
-    source = (spark.readStream.format("kafka")
-              .option("kafka.bootstrap.servers", os.environ["KAFKA_BOOTSTRAP"])
-              .option("subscribe", "telemetry.servers")
-              .option("startingOffsets", "earliest")
-              .option("maxOffsetsPerTrigger", "5000")
-              .load())
-    query = (hotspot_windows(source).writeStream.outputMode("update")
-             .option("checkpointLocation", os.environ.get("SPARK_CHECKPOINT", "/checkpoints/hotspot"))
-             .trigger(processingTime="1 second")
-             .foreachBatch(publish_batch).start())
-    query.awaitTermination()
+    start_query(spark, TOPIC_MAP["server"], hotspot_windows, "update", publish_hotspot_batch, "hotspot")
+    start_query(spark, TOPIC_MAP["server"], rack_minute_windows, "update",
+                publish_rack_minute_batch, "rack_minute", starting_offsets="latest")
+    start_query(spark, ",".join(TOPIC_MAP[k] for k in ("pdu", "crac")), pue_windows,
+                "update", publish_pue_batch, "pue")
+    # Liveness only needs "now": replaying history would stamp devices with old last_seen and false-alarm.
+    start_query(spark, ",".join(TOPIC_MAP.values()), lambda df: df, "append",
+                record_last_seen_batch, "last_seen", starting_offsets="latest")
+    stop = threading.Event()
+    threading.Thread(target=watchdog.run_forever, args=(stop,), daemon=True, name="watchdog").start()
+    try:
+        spark.streams.awaitAnyTermination()
+    finally:
+        stop.set()
 
 
 if __name__ == "__main__":

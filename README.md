@@ -82,6 +82,8 @@ Listener Kafka eksternal di `docker-compose.yml` diiklankan sebagai `127.0.0.1:$
 
 Service `hotspot` memakai Spark Structured Streaming dan checkpoint persisten di volume `spark_checkpoints`. Event time berasal dari `timestamp` payload; input server yang tidak valid diabaikan untuk perhitungan hotspot, tetapi tetap diarsipkan. Watermark 5 menit membatasi state window 5 menit dengan slide 1 menit. Mode `update` menerbitkan hasil segera tiap microbatch 1 detik, bukan menunggu window ditutup. Ambang batas: `avg(inlet_temp_c) > 27.0` atau `max(outlet_temp_c - inlet_temp_c) > 20.0`. Hasil masuk ke PostgreSQL `alert_hotspot` (upsert per rack dan awal window) serta Kafka `alerts.hotspot`. Pengiriman Kafka bersifat *at-least-once* pada replay microbatch; consumer alert dapat melakukan deduplikasi dengan pasangan `(rack_id, window_start)`.
 
+Spark juga menghitung rata-rata inlet, outlet, dan Delta-T per rak dalam window tumbling 1 menit, lalu meng-upsert `streaming_rack_metrics` (checkpoint `rack_minute`, mulai dari offset terbaru). Panel suhu 2–5 di Grafana memakai tabel ini; panel CPU/fan masih mengacu ke ETL historis per jam. Data sebelum query live ini diaktifkan tidak diisi ulang otomatis.
+
 Untuk memeriksa runtime: `docker compose --env-file .env.example logs -f archive hotspot`. Startup pertama Spark membutuhkan unduhan konektor Kafka dari Maven; konektor disimpan dalam volume `spark_ivy`. Jangan menghapus volume checkpoint saat streaming berlangsung.
 
 ## Warehouse historis (tiket 04)

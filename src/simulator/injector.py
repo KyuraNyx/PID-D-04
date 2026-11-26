@@ -24,6 +24,25 @@ IMPOSSIBLE = {
 }
 
 
+def _celsius_to_fahrenheit(value: float) -> float:
+    return round(value * 9 / 5 + 32, 1)
+
+
+def _kilowatt_to_watt(value: float) -> float:
+    return round(value * 1000, 1)
+
+
+# Metrics a sender could plausibly report in another unit: metric -> (declared unit, converter).
+# The canonical units are the metric-name suffixes (degC, kW); the ETL rejects anything else.
+UNIT_CONVERSIONS = {
+    "inlet_temp_c": ("degF", _celsius_to_fahrenheit),
+    "outlet_temp_c": ("degF", _celsius_to_fahrenheit),
+    "supply_temp_c": ("degF", _celsius_to_fahrenheit),
+    "power_kw": ("W", _kilowatt_to_watt),
+}
+COUNTER_METRIC = "uptime_s"
+
+
 @dataclass
 class Emission:
     payload: dict
@@ -38,6 +57,8 @@ class Injector:
             "out_of_range": self._out_of_range,
             "missing": self._missing,
             "duplicate": self._duplicate,
+            "inconsistent_unit": self._inconsistent_unit,
+            "counter_reset": self._counter_reset,
         }
         self.weights = weights or {k: 1.0 for k in self._handlers}
         unknown = set(self.weights) - set(self._handlers)
@@ -48,7 +69,9 @@ class Injector:
     def process(self, payload: dict, now: datetime) -> list[Emission]:
         if self.rng.random() >= self.dirty_rate:
             return [Emission(payload)]
-        kinds = list(self.weights)
+        kinds = [k for k in self.weights if self._applies(k, payload)]
+        if not kinds:
+            return [Emission(payload)]
         kind = self.rng.choices(kinds, weights=[self.weights[k] for k in kinds])[0]
         emissions, params = self._handlers[kind](payload)
         self.events.append({
@@ -90,7 +113,18 @@ class Injector:
         tmp.write_text(json.dumps(doc, indent=2))
         tmp.replace(path)
 
+    @staticmethod
+    def _applies(kind: str, payload: dict) -> bool:
+        """A device without the targeted field must not log an injection that changed nothing."""
+        metrics = payload["metrics"]
+        if kind == "counter_reset":
+            return COUNTER_METRIC in metrics
+        if kind == "inconsistent_unit":
+            return any(k in UNIT_CONVERSIONS for k in metrics)
+        return True
+
     def _out_of_range(self, payload: dict):
+        payload = copy.deepcopy(payload)
         metric = self.rng.choice([k for k in payload["metrics"] if k in IMPOSSIBLE])
         original = payload["metrics"][metric]
         payload["metrics"][metric] = IMPOSSIBLE[metric]
@@ -101,6 +135,7 @@ class Injector:
         }
 
     def _missing(self, payload: dict):
+        payload = copy.deepcopy(payload)
         metric = self.rng.choice(list(payload["metrics"]))
         original = payload["metrics"][metric]
         mode = self.rng.choice(["null", "dropped"])
@@ -113,3 +148,23 @@ class Injector:
     def _duplicate(self, payload: dict):
         delay = round(self.rng.uniform(0.05, 0.9), 3)
         return [Emission(payload), Emission(copy.deepcopy(payload), delay)], {"delay_s": delay}
+
+    def _inconsistent_unit(self, payload: dict):
+        payload = copy.deepcopy(payload)
+        metric = self.rng.choice([k for k in payload["metrics"] if k in UNIT_CONVERSIONS])
+        unit, convert = UNIT_CONVERSIONS[metric]
+        original = payload["metrics"][metric]
+        payload["metrics"][metric] = convert(original)
+        payload["units"] = {metric: unit}
+        return [Emission(payload)], {
+            "metric": metric,
+            "unit": unit,
+            "original_value": original,
+            "injected_value": payload["metrics"][metric],
+        }
+
+    def _counter_reset(self, payload: dict):
+        payload = copy.deepcopy(payload)
+        original = payload["metrics"][COUNTER_METRIC]
+        payload["metrics"][COUNTER_METRIC] = 0
+        return [Emission(payload)], {"metric": COUNTER_METRIC, "original_value": original, "injected_value": 0}

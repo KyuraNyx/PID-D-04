@@ -67,9 +67,13 @@ CREATE TABLE IF NOT EXISTS quarantine_invalid_metrics (
     "timestamp" timestamptz,
     raw_payload text NOT NULL,
     failure_reason text NOT NULL,
-    error_category text NOT NULL CHECK (error_category IN ('malformed', 'out_of_range', 'missing', 'duplicate')),
+    error_category text NOT NULL,
     quarantine_timestamp timestamptz NOT NULL DEFAULT now()
 );
+-- Categories widen over time; drop/re-add keeps this file replay-safe on existing volumes.
+ALTER TABLE quarantine_invalid_metrics DROP CONSTRAINT IF EXISTS quarantine_invalid_metrics_error_category_check;
+ALTER TABLE quarantine_invalid_metrics ADD CONSTRAINT quarantine_invalid_metrics_error_category_check
+    CHECK (error_category IN ('malformed', 'out_of_range', 'missing', 'duplicate', 'inconsistent_unit', 'counter_reset'));
 CREATE INDEX IF NOT EXISTS quarantine_invalid_metrics_detected_idx
     ON quarantine_invalid_metrics(quarantine_timestamp);
 
@@ -87,7 +91,7 @@ SELECT date_trunc('day', t.full_timestamp) AS day_utc,
 FROM fact_facility_power_hourly f JOIN dim_time t USING (time_key)
 GROUP BY date_trunc('day', t.full_timestamp);
 
--- Same DDL as src/streaming/main.py (idempotent): lets Grafana query alerts before Spark's first run.
+-- Same DDL as src/streaming/ddl.py (idempotent): lets Grafana query alerts before Spark's first run.
 CREATE TABLE IF NOT EXISTS alert_hotspot (
     rack_id text NOT NULL,
     window_start timestamptz NOT NULL,
@@ -97,6 +101,46 @@ CREATE TABLE IF NOT EXISTS alert_hotspot (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (rack_id, window_start)
 );
+ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'ACTIVE'
+    CHECK (status IN ('ACTIVE', 'RESOLVED'));
+ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS streaming_rack_metrics (
+    rack_id text NOT NULL,
+    window_start timestamptz NOT NULL,
+    window_end timestamptz NOT NULL,
+    avg_inlet_temp_c double precision NOT NULL,
+    avg_outlet_temp_c double precision NOT NULL,
+    delta_t_c double precision NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (rack_id, window_start)
+);
+
+CREATE TABLE IF NOT EXISTS streaming_pue (
+    window_start timestamptz NOT NULL,
+    window_end timestamptz NOT NULL,
+    total_it_kw double precision NOT NULL,
+    total_cooling_kw double precision NOT NULL,
+    pue_ratio double precision NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (window_start)
+);
+
+CREATE TABLE IF NOT EXISTS device_last_seen (
+    device_id text PRIMARY KEY,
+    last_seen timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alert_device_heartbeat (
+    device_id text NOT NULL,
+    last_seen timestamptz,
+    alert_time timestamptz NOT NULL DEFAULT now(),
+    status text NOT NULL CHECK (status IN ('SILENT', 'RECOVERED')),
+    resolved_at timestamptz,
+    PRIMARY KEY (device_id, alert_time)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alert_device_heartbeat_open_idx
+    ON alert_device_heartbeat(device_id) WHERE status = 'SILENT';
 
 -- Last completed backfill window; etl-bootstrap reads it so both cover the same UTC hours.
 CREATE TABLE IF NOT EXISTS bootstrap_window (

@@ -74,7 +74,7 @@ services:
       - /bin/bash
       - -ec
       - |
-        for topic in telemetry.servers telemetry.pdus telemetry.cracs alerts.hotspot; do
+        for topic in telemetry.servers telemetry.pdus telemetry.cracs telemetry.pue alerts.hotspot alerts.heartbeat; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 4 --replication-factor 1
         done
     depends_on:
@@ -275,7 +275,7 @@ services:
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
-      SPARK_CHECKPOINT: /checkpoints/hotspot
+      SPARK_CHECKPOINT_ROOT: /checkpoints
     volumes:
       - spark_checkpoints:/checkpoints
       - spark_ivy:/root/.ivy2

@@ -11,5 +11,6 @@ RUN pip install --no-cache-dir \
     "psycopg2-binary==2.9.10"
 
 ENV PYTHONPATH=/opt/airflow
+COPY --chown=airflow:root src/constants.py /opt/airflow/constants.py
 COPY --chown=airflow:root src/etl /opt/airflow/etl
 COPY --chown=airflow:root src/airflow/dags/warehouse_etl.py /opt/airflow/dags/warehouse_etl.py

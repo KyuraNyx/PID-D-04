@@ -7,22 +7,40 @@ import json
 import logging
 import math
 import os
+from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta
 
 import pandas as pd
 import psycopg
-import pymysql
 from pymongo import MongoClient
 
+from constants import FACILITY_OVERHEAD_FACTOR, TOPIC_MAP
+
 log = logging.getLogger("warehouse_etl")
+
+
+@dataclass(frozen=True)
+class RejectionRecord:
+    """One quarantined input; field order matches the quarantine_invalid_metrics insert."""
+    source_id: str
+    device_id: str | None
+    timestamp: datetime | None
+    raw_payload: str
+    failure_reason: str
+    error_category: str
+
+
 REQUIRED = {
-    "server": ("cpu_pct", "mem_pct", "inlet_temp_c", "outlet_temp_c", "fan_rpm"),
+    "server": ("cpu_pct", "mem_pct", "inlet_temp_c", "outlet_temp_c", "fan_rpm", "uptime_s"),
     "pdu": ("power_kw", "current_a", "voltage_v"),
     "crac": ("power_kw", "supply_temp_c"),
 }
+# Unit every metric must be reported in; senders may declare another one via a "units" field.
+CANONICAL_UNITS = {"inlet_temp_c": "degC", "outlet_temp_c": "degC", "supply_temp_c": "degC", "power_kw": "kW"}
 
 
 def master_data():
+    import pymysql  # only the metadata fetch needs MySQL; keeps validators importable without it
     connection = pymysql.connect(host=os.environ["MYSQL_HOST"], user=os.environ["MYSQL_USER"],
                                   password=os.environ["MYSQL_PASSWORD"], database=os.environ["MYSQL_DB"],
                                   cursorclass=pymysql.cursors.DictCursor)
@@ -52,9 +70,9 @@ def decode_record(document, devices, racks, thresholds):
     try:
         payload = json.loads(source)
     except (ValueError, TypeError):
-        return None, (str(document["_id"]), None, None, raw, "MALFORMED_JSON", "malformed")
+        return None, RejectionRecord(str(document["_id"]), None, None, raw, "MALFORMED_JSON", "malformed")
     if not isinstance(payload, dict):
-        return None, (str(document["_id"]), None, None, raw, "MALFORMED_OBJECT", "malformed")
+        return None, RejectionRecord(str(document["_id"]), None, None, raw, "MALFORMED_OBJECT", "malformed")
     device_id = payload.get("device_id")
     timestamp = payload.get("timestamp")
     try:
@@ -64,36 +82,56 @@ def decode_record(document, devices, racks, thresholds):
         instant = instant.tz_convert("UTC").to_pydatetime()
     except (ValueError, TypeError, OverflowError):
         instant = None
-    error_prefix = (str(document["_id"]), device_id if isinstance(device_id, str) else None, instant, raw)
+    source_id = str(document["_id"])
+    safe_device_id = device_id if isinstance(device_id, str) else None
+
+    def reject(reason, category):
+        return None, RejectionRecord(source_id, safe_device_id, instant, raw, reason, category)
+
     device = devices.get(device_id) if isinstance(device_id, str) else None
     kind = payload.get("device_type")
     if not device or not instant or kind not in REQUIRED or device["device_type"] != kind:
-        return None, (*error_prefix, "MISSING_OR_UNKNOWN_ID_TYPE_TIMESTAMP", "missing")
+        return reject("MISSING_OR_UNKNOWN_ID_TYPE_TIMESTAMP", "missing")
     rack_id = device["rack_id"]
     if rack_id and (rack_id not in racks or payload.get("rack_id") != rack_id):
-        return None, (*error_prefix, "MISSING_OR_INVALID_RACK", "missing")
+        return reject("MISSING_OR_INVALID_RACK", "missing")
     if not rack_id and payload.get("room_id") != device["room_id"]:
-        return None, (*error_prefix, "MISSING_OR_INVALID_ROOM", "missing")
-    if document.get("topic") != "telemetry." + {"server": "servers", "pdu": "pdus", "crac": "cracs"}[kind]:
-        return None, (*error_prefix, "WRONG_TOPIC", "malformed")
+        return reject("MISSING_OR_INVALID_ROOM", "missing")
+    if document.get("topic") != TOPIC_MAP[kind]:
+        return reject("WRONG_TOPIC", "malformed")
     metrics = payload.get("metrics")
     if not isinstance(metrics, dict):
-        return None, (*error_prefix, "MISSING_METRICS", "missing")
+        return reject("MISSING_METRICS", "missing")
+    units = payload.get("units")
+    if units is not None:
+        declared = units if isinstance(units, dict) else {"units": units}
+        for metric, unit in declared.items():
+            if unit != CANONICAL_UNITS.get(metric):
+                return reject(f"INCONSISTENT_UNIT:{metric}", "inconsistent_unit")
     numbers = {}
     for name in REQUIRED[kind]:
         value = metrics.get(name)
         if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None, (*error_prefix, f"MISSING_METRIC:{name}", "missing")
+            return reject(f"MISSING_METRIC:{name}", "missing")
         bounds = thresholds.get((kind, name))
         if not bounds:
             raise RuntimeError(f"No master threshold for {kind}.{name}")
         if not math.isfinite(value) or value < bounds["critical_min"] or value > bounds["critical_max"]:
-            return None, (*error_prefix, f"OUT_OF_RANGE:{name}", "out_of_range")
+            return reject(f"OUT_OF_RANGE:{name}", "out_of_range")
         numbers[name] = float(value)
     if kind == "crac" and metrics.get("status") not in ("RUNNING", "STANDBY"):
-        return None, (*error_prefix, "MISSING_OR_INVALID_STATUS", "missing")
+        return reject("MISSING_OR_INVALID_STATUS", "missing")
     return {"source_id": str(document["_id"]), "device_id": device_id, "kind": kind,
             "rack_id": rack_id, "timestamp": instant, **numbers}, None
+
+
+def counter_resets(frame):
+    """Mask of server samples whose cumulative uptime_s restarted (zero, or below the previous sample)."""
+    servers = frame.loc[frame["kind"] == "server"].sort_values(["device_id", "timestamp", "source_id"])
+    if servers.empty:
+        return frame.index.isin([])
+    previous = servers.groupby("device_id")["uptime_s"].shift()
+    return frame.index.isin(servers.index[(servers["uptime_s"] == 0) | (servers["uptime_s"] < previous)])
 
 
 def prepare(documents, devices, racks, thresholds, start, end):
@@ -111,9 +149,14 @@ def prepare(documents, devices, racks, thresholds, start, end):
     frame = pd.DataFrame(valid).sort_values("source_id")
     duplicates = frame.duplicated(subset=["device_id", "timestamp"], keep="first")
     for row in frame.loc[duplicates].itertuples():
-        rejected.append((row.source_id, row.device_id, row.timestamp,
-                         raw_by_id[row.source_id], "DUPLICATE_DEVICE_TIMESTAMP", "duplicate"))
-    return frame.loc[~duplicates].copy(), rejected
+        rejected.append(RejectionRecord(row.source_id, row.device_id, row.timestamp,
+                                        raw_by_id[row.source_id], "DUPLICATE_DEVICE_TIMESTAMP", "duplicate"))
+    frame = frame.loc[~duplicates]
+    resets = counter_resets(frame)
+    for row in frame.loc[resets].itertuples():
+        rejected.append(RejectionRecord(row.source_id, row.device_id, row.timestamp,
+                                        raw_by_id[row.source_id], "COUNTER_RESET", "counter_reset"))
+    return frame.loc[~resets].copy(), rejected
 
 
 def sync_dimensions(cur, racks, devices, hour):
@@ -150,7 +193,8 @@ def load_hour(conn, hour, frame, rejected, racks, devices):
                 cur.executemany("""INSERT INTO quarantine_invalid_metrics
                     (source_id,device_id,"timestamp",raw_payload,failure_reason,error_category)
                     VALUES (%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (source_id) WHERE source_id IS NOT NULL DO NOTHING""", rejected)
+                    ON CONFLICT (source_id) WHERE source_id IS NOT NULL DO NOTHING""",
+                    [astuple(record) for record in rejected])
             cur.execute("DELETE FROM fact_server_metrics WHERE time_key=%s", (time_key,))
             if frame.empty:
                 cur.execute("DELETE FROM fact_facility_power_hourly WHERE time_key=%s", (time_key,))
@@ -179,7 +223,7 @@ def load_hour(conn, hour, frame, rejected, racks, devices):
                                               for kind in expected):
                 it_kwh = float(hourly.loc["pdu"].sum())
                 cooling_kwh = float(hourly.loc["crac"].sum())
-                facility_kwh = 1.10 * (it_kwh + cooling_kwh)
+                facility_kwh = FACILITY_OVERHEAD_FACTOR * (it_kwh + cooling_kwh)
                 cur.execute("""INSERT INTO fact_facility_power_hourly
                     (time_key,total_it_power_kwh,total_cooling_power_kwh,total_facility_power_kwh,pue_ratio)
                     VALUES (%s,%s,%s,%s,%s) ON CONFLICT (time_key) DO UPDATE SET

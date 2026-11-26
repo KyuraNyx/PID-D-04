@@ -5,4 +5,6 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 RUN pip install --no-cache-dir pyspark==3.5.5 'psycopg[binary]==3.2.13' confluent-kafka==2.16.2
 COPY src/streaming ./streaming
+COPY src/constants.py ./constants.py
+ENV PYTHONPATH=/app
 CMD ["spark-submit", "--master", "local[2]", "--packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5", "/app/streaming/main.py"]

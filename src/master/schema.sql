@@ -73,12 +73,14 @@ INSERT INTO master_devices
     ('srv-r04-03', 'server', 'RACK-04', NULL, 'simulated-server', 3, 0.50),
     ('srv-r04-04', 'server', 'RACK-04', NULL, 'simulated-server', 4, 0.50),
     ('pdu-r04', 'pdu', 'RACK-04', NULL, 'simulated-pdu', NULL, 6.00),
-    ('crac-01', 'crac', NULL, 'ROOM-MAIN', 'simulated-crac', NULL, 18.00),
-    ('crac-02', 'crac', NULL, 'ROOM-MAIN', 'simulated-crac', NULL, 18.00)
+    ('crac-01', 'crac', NULL, 'ROOM-MAIN', 'simulated-crac', NULL, 3.00),
+    ('crac-02', 'crac', NULL, 'ROOM-MAIN', 'simulated-crac', NULL, 3.00)
 ON DUPLICATE KEY UPDATE device_id = device_id;
 
 -- Warning bands cover every clean simulator reading. Critical bands define
 -- physically permissible sensor input, independent of normal operating range.
+-- uptime_s is a cumulative counter: bounds only reject absurd values; resets are
+-- detected by the ETL as a decrease between consecutive samples.
 INSERT INTO master_thresholds
     (device_type, metric_name, warning_min, warning_max, critical_min, critical_max) VALUES
     ('server', 'cpu_pct', 20.00, 90.00, 0.00, 100.00),
@@ -90,5 +92,14 @@ INSERT INTO master_thresholds
     ('pdu', 'current_a', 10.00, 26.00, 0.00, 200.00),
     ('pdu', 'voltage_v', 220.00, 240.00, 100.00, 300.00),
     ('crac', 'supply_temp_c', 16.00, 20.00, 0.00, 40.00),
-    ('crac', 'power_kw', 10.00, 18.00, 0.00, 50.00)
+    ('crac', 'power_kw', 1.50, 3.00, 0.00, 50.00),
+    ('server', 'uptime_s', 0.00, 63072000.00, 0.00, 99999999.00)
 ON DUPLICATE KEY UPDATE device_type = device_type;
+
+-- Replay-safe migration of rows seeded before the 1.5-2.5 kW CRAC power profile.
+-- Only rows still holding the old defaults change; operator-adjusted values stay.
+UPDATE master_thresholds SET warning_min = 1.50, warning_max = 3.00
+    WHERE device_type = 'crac' AND metric_name = 'power_kw'
+      AND warning_min = 10.00 AND warning_max = 18.00;
+UPDATE master_devices SET rated_power_kw = 3.00
+    WHERE device_type = 'crac' AND rated_power_kw = 18.00;

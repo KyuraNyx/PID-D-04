@@ -31,7 +31,8 @@ TICKS = 60
 DIRTY_RATE = 0.15
 RECALL_TARGET = 0.95
 KAFKA_TOPICS = ("telemetry.servers", "telemetry.pdus", "telemetry.cracs")
-CATEGORY = {"out_of_range": "out_of_range", "missing": "missing", "duplicate": "duplicate"}
+CATEGORY = {"out_of_range": "out_of_range", "missing": "missing", "duplicate": "duplicate",
+            "inconsistent_unit": "inconsistent_unit", "counter_reset": "counter_reset"}
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -241,6 +242,7 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
     def purge():
         with psycopg.connect(PG_DSN, autocommit=True) as conn:
             conn.execute("DELETE FROM alert_hotspot WHERE rack_id LIKE 'RACK-TEST-%'")
+            conn.execute("DELETE FROM streaming_rack_metrics WHERE rack_id LIKE 'RACK-TEST-%'")
         collection = mongo_raw()
         stale = [d["_id"] for d in collection.find({"event_timestamp": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=15)}})
                  if str(payload_of(d).get("rack_id", "")).startswith("RACK-TEST-")]
@@ -264,6 +266,17 @@ def test_spark_raises_hotspot_alert_for_inlet_and_delta_t(stack):
         assert found, f"Spark produced no alert for both racks within 120s: {alerts()}"
         assert found["RACK-TEST-INLET"][0] == pytest.approx(31.0)
         assert found["RACK-TEST-DELTA"][1] == pytest.approx(24.0)
+        def rack_minutes():
+            with psycopg.connect(PG_DSN) as conn:
+                return {rack: (inlet, outlet, delta, end - start) for rack, inlet, outlet, delta, start, end
+                        in conn.execute("""SELECT rack_id, avg_inlet_temp_c, avg_outlet_temp_c, delta_t_c,
+                            window_start, window_end FROM streaming_rack_metrics
+                            WHERE rack_id LIKE 'RACK-TEST-%'""")}
+        minutes = wait_for(lambda: len(rack_minutes()) == 2 and rack_minutes(), 120, interval=2)
+        assert minutes, "Spark produced no per-rack one-minute temperature windows"
+        assert minutes["RACK-TEST-INLET"][:3] == pytest.approx((31.0, 40.0, 9.0))
+        assert minutes["RACK-TEST-DELTA"][:3] == pytest.approx((22.0, 46.0, 24.0))
+        assert all(span == timedelta(minutes=1) for *_, span in minutes.values())
     finally:
         wait_for(lambda: False, 3)  # let in-flight Kafka records land in Mongo before purging them
         purge()
