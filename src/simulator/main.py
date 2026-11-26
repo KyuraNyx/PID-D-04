@@ -31,6 +31,11 @@ def parse_surge_every(raw: str) -> int:
     return value
 
 
+def is_in_outage(now: datetime, interval_s: float, duration_s: float) -> bool:
+    """Return whether wall-clock time falls in the epoch-aligned outage window."""
+    return now.timestamp() % interval_s < duration_s
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     host = os.environ.get("MQTT_HOST", "localhost")
@@ -40,6 +45,11 @@ def main() -> None:
     gt_path = os.environ.get("GROUND_TRUTH_PATH", "dirty_injection_ground_truth.json")
     gt_flush_s = float(os.environ.get("GROUND_TRUTH_FLUSH_S", "10"))
     seed = os.environ.get("SIM_SEED")
+    dropout_interval_s = float(os.environ.get("SIM_DROPOUT_INTERVAL_S", "900"))
+    dropout_duration_s = float(os.environ.get("SIM_DROPOUT_DURATION_S", "150"))
+    dropout_device = os.environ.get("SIM_DROPOUT_DEVICE", "srv-r03-04")
+    if dropout_interval_s <= 0 or not 0 <= dropout_duration_s < dropout_interval_s:
+        raise ValueError("SIM_DROPOUT_DURATION_S must be >= 0 and < SIM_DROPOUT_INTERVAL_S (> 0)")
 
     rng = random.Random(int(seed)) if seed else random.Random()
     injector = Injector(dirty_rate, rng, parse_weights(os.environ.get("DIRTY_WEIGHTS", "")))
@@ -66,12 +76,22 @@ def main() -> None:
     log.info("publishing %d devices to %s:%d dirty_rate=%s resumed_total=%d",
              len(fleet), host, port, dirty_rate, total)
     next_tick = time.monotonic()
+    outage_active = False
     while not stop.is_set():
         # Timestamp derives from the tick index, not the wall clock, so two ticks can never
         # share a second (a clean message must not look like a duplicate downstream).
         now = start + timedelta(seconds=tick * interval)
         tick += 1
+        in_outage = is_in_outage(datetime.now(timezone.utc), dropout_interval_s, dropout_duration_s)
+        if in_outage != outage_active:
+            if in_outage:
+                log.info("Simulating device outage for %s (duration %ds)", dropout_device, dropout_duration_s)
+            else:
+                log.info("Device %s recovered from outage, resuming telemetry", dropout_device)
+            outage_active = in_outage
         for dev in fleet:
+            if in_outage and dev.device_id == dropout_device:
+                continue
             total += 1
             for em in injector.process(make_payload(dev, now, rng, surge_every), now):
                 if em.delay_s > 0:
