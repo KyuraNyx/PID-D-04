@@ -10,6 +10,8 @@ def is_hotspot(avg_inlet_temp_c: float, max_delta_t_c: float) -> bool:
 
 
 def rolling_pue(total_it_kw: float, total_cooling_kw: float) -> float:
+    if total_it_kw <= 0:
+        raise ValueError(f"total_it_kw must be positive, got {total_it_kw}")
     return FACILITY_OVERHEAD_FACTOR * (1.0 + total_cooling_kw / total_it_kw)
 
 

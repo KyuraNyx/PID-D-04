@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from sink import publish
+from streaming.sink import publish
 
 log = logging.getLogger("watchdog")
 

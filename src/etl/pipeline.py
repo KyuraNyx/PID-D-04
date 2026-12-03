@@ -250,14 +250,19 @@ def load_hour(conn, hour, frame, rejected, racks, devices):
                                               for kind in expected):
                 it_kwh = float(hourly.loc["pdu"].sum())
                 cooling_kwh = float(hourly.loc["crac"].sum())
-                facility_kwh = FACILITY_OVERHEAD_FACTOR * (it_kwh + cooling_kwh)
-                cur.execute("""INSERT INTO fact_facility_power_hourly
-                    (time_key,total_it_power_kwh,total_cooling_power_kwh,total_facility_power_kwh,pue_ratio)
-                    VALUES (%s,%s,%s,%s,%s) ON CONFLICT (time_key) DO UPDATE SET
-                    total_it_power_kwh=EXCLUDED.total_it_power_kwh,
-                    total_cooling_power_kwh=EXCLUDED.total_cooling_power_kwh,
-                    total_facility_power_kwh=EXCLUDED.total_facility_power_kwh,pue_ratio=EXCLUDED.pue_ratio""",
-                    (time_key,it_kwh,cooling_kwh,facility_kwh,facility_kwh/it_kwh))
+                if it_kwh <= 0:
+                    log.warning("skipping facility power fact for hour=%s: non-positive it_kwh=%s",
+                                hour.isoformat(), it_kwh)
+                    cur.execute("DELETE FROM fact_facility_power_hourly WHERE time_key=%s", (time_key,))
+                else:
+                    facility_kwh = FACILITY_OVERHEAD_FACTOR * (it_kwh + cooling_kwh)
+                    cur.execute("""INSERT INTO fact_facility_power_hourly
+                        (time_key,total_it_power_kwh,total_cooling_power_kwh,total_facility_power_kwh,pue_ratio)
+                        VALUES (%s,%s,%s,%s,%s) ON CONFLICT (time_key) DO UPDATE SET
+                        total_it_power_kwh=EXCLUDED.total_it_power_kwh,
+                        total_cooling_power_kwh=EXCLUDED.total_cooling_power_kwh,
+                        total_facility_power_kwh=EXCLUDED.total_facility_power_kwh,pue_ratio=EXCLUDED.pue_ratio""",
+                        (time_key,it_kwh,cooling_kwh,facility_kwh,facility_kwh/it_kwh))
             else:
                 cur.execute("DELETE FROM fact_facility_power_hourly WHERE time_key=%s", (time_key,))
 

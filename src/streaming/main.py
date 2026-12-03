@@ -9,10 +9,9 @@ from pyspark.sql import SparkSession, functions as F, types as T
 
 from constants import TOPIC_MAP
 
-import ddl
-import watchdog
-from rules import HotspotWindow, hotspot_actions, rolling_pue
-from sink import publish
+from streaming import ddl, watchdog
+from streaming.rules import HotspotWindow, hotspot_actions, rolling_pue
+from streaming.sink import publish
 
 log = logging.getLogger("streaming")
 SCHEMA = T.StructType([
@@ -159,8 +158,8 @@ def publish_hotspot_batch(batch, batch_id):
                     if cur.rowcount:
                         events.append(("alerts.hotspot", w.rack_id, {
                             "rack_id": w.rack_id, "status": "RESOLVED", "event_time": w.end.isoformat()}))
-    # Postgres is committed first: retrying an incomplete batch re-applies the same idempotent updates.
-    publish(events)
+        # Publish before commit: a Kafka failure rolls back so retries preserve RESOLVE rowcount.
+        publish(events)
     log.info("hotspot batch=%d windows=%d events=%d", batch_id, len(actions), len(events))
 
 

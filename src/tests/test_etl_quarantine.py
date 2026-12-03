@@ -98,3 +98,71 @@ def test_dropped_uptime_counter_is_missing_not_silently_accepted():
     frame, rejected = run([payload])
     assert frame.empty
     assert list(rejected.values()) == [("MISSING_METRIC:uptime_s", "missing")]
+
+
+def test_load_hour_skips_facility_power_when_total_it_power_is_zero():
+    import pandas as pd
+    from etl.pipeline import load_hour
+
+    executed = []
+
+    class FakeCursor:
+        def __init__(self):
+            self._last_sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._last_sql = sql
+            executed.append(sql.strip())
+
+        def executemany(self, sql, rows):
+            executed.append(sql.strip())
+
+        def fetchall(self):
+            if "FROM dim_rack" in self._last_sql:
+                return [(f"RACK-0{i}", i) for i in range(1, 5)]
+            if "FROM dim_device" in self._last_sql:
+                return [(d.device_id, idx) for idx, d in enumerate(FLEET, start=1)]
+            return []
+
+        def fetchone(self):
+            return (1,)
+
+    class FakeTx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeConn:
+        def transaction(self):
+            return FakeTx()
+
+        def cursor(self):
+            return FakeCursor()
+
+    rows = []
+    for d in FLEET:
+        if d.device_type == "pdu":
+            rows.append({"source_id": d.device_id, "device_id": d.device_id, "kind": "pdu",
+                         "rack_id": d.rack_id, "timestamp": START, "power_kw": 0.0})
+        elif d.device_type == "crac":
+            rows.append({"source_id": d.device_id, "device_id": d.device_id, "kind": "crac",
+                         "rack_id": None, "timestamp": START, "power_kw": 2.0})
+    frame = pd.DataFrame(rows)
+    racks_meta = {r: {"rack_id": r, "room_name": "ROOM-MAIN", "max_u_capacity": 42,
+                      "target_temp_c": 24.0, "rated_power_kw": 25.0} for r in RACKS}
+    devices_meta = {d.device_id: {"device_id": d.device_id, "device_type": d.device_type,
+                                  "rack_id": d.rack_id, "room_id": d.room_id,
+                                  "model_name": "sim", "u_position": 1, "rated_power_kw": 1.0}
+                    for d in FLEET}
+
+    load_hour(FakeConn(), START, frame, [], racks_meta, devices_meta)
+    assert not any("INSERT INTO fact_facility_power_hourly" in sql for sql in executed)
+    assert any("DELETE FROM fact_facility_power_hourly" in sql for sql in executed)
