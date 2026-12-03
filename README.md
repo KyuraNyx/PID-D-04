@@ -40,7 +40,7 @@ flowchart LR
 | `mongodb` | Penyimpanan dokumen mentah (`raw_telemetry`) | `127.0.0.1:27017` | `512m` (`wiredTigerCacheSizeGB=0.25`) |
 | `mysql` | Metadata master perangkat & ambang batas | `127.0.0.1:3306` | `640m` |
 | `postgres` | Data warehouse star schema, tabel streaming & DB Airflow | `127.0.0.1:5432` | `384m` |
-| `airflow-webserver` | Web UI Apache Airflow (`2` worker Gunicorn) | `127.0.0.1:8080` | `768m` |
+| `airflow-webserver` | Web UI Apache Airflow (`2` worker Gunicorn) | `127.0.0.1:8080` | `896m` |
 | `airflow-scheduler` | Penjadwal DAG `warehouse_etl` (`@hourly`) | — | `896m` |
 | `hotspot` | PySpark Structured Streaming + watchdog heartbeat | — | `1024m` (`SPARK_DRIVER_MEMORY=512m`) |
 | `bridge` | Penghubung topik MQTT `datacenter/#` ke topik Kafka | — | `192m` |
@@ -101,6 +101,8 @@ Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVE
    - `HPC_SURGE_EVERY=1` memicu lonjakan suhu inlet `RACK-02` (> 27 °C) pada `alert_hotspot` (`alert_reason='INLET'`) dalam ~1 menit.
    - `FAN_FAULT_EVERY=1` menurunkan `fan_rpm` `RACK-03` dan menaikkan selisih *outlet − inlet* (> 5 °C di atas rata-rata rak lain), memicu `alert_hotspot` dengan `alert_reason='DELTA_T'`.
    - `SIM_DROPOUT_INTERVAL_S=300` & `SIM_DROPOUT_DURATION_S=150` membuat watchdog menandai `srv-r03-04` sebagai `SILENT` setelah > 2 menit senyap dan pulih ke `RECOVERED` di tabel `alert_device_heartbeat` serta topik Kafka `alerts.heartbeat`.
+
+   > **Catatan kolom `Resolved`:** Dengan `HPC_SURGE_EVERY=1` dan `FAN_FAULT_EVERY=1`, alert aktif terus sehingga kolom `Resolved` di Grafana menampilkan `-`. Untuk memperlihatkan transisi `ACTIVE` -> `RESOLVED` (kolom `Resolved` terisi timestamp), ubah keduanya menjadi `2` (aktif 5 menit, pulih 5 menit) lalu jalankan ulang `docker compose up -d simulator`.
 
 3. **Isi tabel karantina data kotor sebelum/saat demo (opsional):**
    Backfill 7 hari hanya memuat data bersih, sehingga `quarantine_invalid_metrics` kosong pada awal startup sampai jam UTC berjalan berganti untuk DAG `@hourly`. Untuk memverifikasi karantina segera tanpa menunggu pergantian jam, jalankan DAG `warehouse_etl` pada jam berjalan atau jalankan suite integrasi `pytest` (lihat bagian pengujian di bawah).
