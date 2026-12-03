@@ -1,148 +1,182 @@
-# Proyek Akhir Pengolahan dan Integrasi Data
+# Telemetry Data Center & Pipeline Analitik End-to-End — Kelompok PID-D-04
 
-Proyek kelompok penutup mata kuliah PID. Selama 10 minggu Anda telah mempelajari MySQL, MongoDB, ETL-Pandas, data quality, data warehouse, Airflow, batch dan stream processing, Kafka, IoT-Kafka, dan Spark. Proyek ini menggabungkan **seluruh materi tersebut** menjadi satu _pipeline_ data _end-to-end_ untuk sistem siber-fisik.
+Proyek Akhir mata kuliah **Pengolahan dan Integrasi Data (PID)** Kelas D — **Topik 5 Varian A (Data Center: Rak Server)**. Sistem menyimulasikan 22 perangkat IoT ruang server secara real-time maupun historis 7 hari, menggabungkan jalur pemrosesan *streaming* (Spark Structured Streaming) dan *batch warehouse* (Airflow + Pandas + PostgreSQL Star Schema) serta pemantauan otomatis via Grafana.
 
-## Ketentuan Umum
+## Identitas Kelompok
 
-- Kelompok terdiri dari **3–4 mahasiswa**.
-- Terdapat **5 topik**, masing-masing dengan **Varian A dan Varian B**. Setiap kelompok mengerjakan satu varian sesuai pemetaan dosen.
-- Semua data berasal dari **simulator Python buatan kelompok sendiri**. Tidak memakai perangkat keras fisik.
-- Seluruh sistem berjalan **lokal dengan Docker Compose** tanpa layanan cloud berbayar dan harus dapat dijalankan ulang di komputer dosen.
-- Dua kelompok pada topik yang sama mengerjakan varian berbeda dan **wajib membangun simulator serta kode masing-masing**.
+- **Kelompok:** `PID-D-04` (Kelas D)
+- **Topik:** Topik 5 — Data Center / Network Telemetry (Varian A: Rak Server)
+- **Anggota:**
+  1. **Hayqal Husein Alhabsyi** — `245150301111027`
+  2. **Shakila Jaane Danish** — `245150300111028`
+  3. **Lionel Dmitri Siahaan** — `245150307111046`
 
-## Daftar Topik
+## Arsitektur Sistem
 
-| No  | Topik                                                  | Varian A              | Varian B              |
-| --- | ------------------------------------------------------ | --------------------- | --------------------- |
-| 1   | [Smart Building Energy](TOPIK-1.md)                    | Gedung perkantoran    | Rumah sakit           |
-| 2   | [Industrial Predictive Maintenance](TOPIK-2.md)        | Lini produksi CNC     | Stasiun pompa air     |
-| 3   | [Smart Greenhouse / Precision Agriculture](TOPIK-3.md) | Greenhouse hidroponik | Irigasi lahan terbuka |
-| 4   | [Fleet Telematics](TOPIK-4.md)                         | Bus kota              | Truk logistik         |
-| 5   | [Data Center / Network Telemetry](TOPIK-5.md)          | Rak server            | Jaringan kampus       |
-
-## Pemetaan Kelompok
-
-Diisi oleh dosen.
-
-| Topik                                 | Varian A   | Varian B   |
-| ------------------------------------- | ---------- | ---------- |
-| 1 — Smart Building Energy             | PID-C-\_\_ | PID-C-\_\_ |
-| 2 — Industrial Predictive Maintenance | PID-C-\_\_ | PID-C-\_\_ |
-| 3 — Smart Greenhouse / Agriculture    | PID-C-\_\_ | PID-C-\_\_ |
-| 4 — Fleet Telematics                  | PID-C-\_\_ | PID-C-\_\_ |
-| 5 — Data Center / Network Telemetry   | PID-C-\_\_ | PID-C-\_\_ |
-
-## Core Stack (Wajib untuk Semua Topik)
-
-```text
-Simulator Python ──MQTT──▶ Bridge ──▶ Kafka ──▶ Spark Structured Streaming ──▶ Alert + agregat real-time
-                                         │                                          │
-                                         ▼                                          ▼
-                                   MongoDB (raw)                              Dashboard
-                                         │                                 (Grafana / Flask)
-                                         ▼                                          ▲
-  MySQL (master data) ──▶ Airflow DAG: ETL Pandas + data quality ──▶ Data warehouse (star schema)
+```mermaid
+flowchart LR
+    SIM["Simulator Python<br/>(22 Perangkat: 16 Server, 4 PDU, 2 CRAC)<br/>+ Injeksi Data Kotor & Dropout"] -->|MQTT QoS 1| MQTT["Eclipse Mosquitto<br/>(:1883)"]
+    MQTT --> BRIDGE["MQTT-Kafka Bridge<br/>(router.py)"]
+    BRIDGE -->|telemetry.servers / pdus / cracs| KAFKA["Apache Kafka KRaft<br/>(:9092 internal / :9094 host)"]
+    KAFKA --> SPARK["Spark Structured Streaming<br/>(hotspot + rack_minute_v2 + pue + last_seen + watchdog)"]
+    KAFKA --> ARCHIVE["Kafka Archive Consumer<br/>(archive/main.py)"]
+    ARCHIVE --> MONGO[("MongoDB<br/>raw_documents.raw_telemetry")]
+    BACKFILL["Backfill 7 Hari<br/>(168 jam UTC bersih)"] --> MONGO
+    BACKFILL --> PG[("PostgreSQL Data Warehouse<br/>Star Schema + Tabel Streaming")]
+    MYSQL[("MySQL Master Metadata<br/>master_racks / devices / thresholds")] --> AIRFLOW["Apache Airflow<br/>(DAG warehouse_etl @hourly + etl-bootstrap)"]
+    MONGO --> AIRFLOW
+    AIRFLOW --> PG
+    SPARK -->|alerts.hotspot / alerts.heartbeat / telemetry.pue| KAFKA
+    SPARK --> PG
+    PG --> GRAFANA["Grafana OSS<br/>(:3000 Auto-Provisioned)"]
 ```
 
-| Komponen          | Ketentuan                                                             | Modul rujukan                    |
-| ----------------- | --------------------------------------------------------------------- | -------------------------------- |
-| Simulator         | Python, publish JSON ke MQTT, menyisipkan data kotor                  | `iot-kafka/`                     |
-| Ingestion         | MQTT → Kafka (bridge)                                                 | `iot-kafka/`, `stream/`          |
-| Stream processing | Spark Structured Streaming: agregasi _windowed_ dan alert real-time   | `spark/`, `batch-stream/`        |
-| Raw storage       | MongoDB menyimpan pesan mentah                                        | `mongo/`                         |
-| Master data       | MySQL menyimpan data referensi (perangkat, lokasi, ambang batas)      | `Mysql/`                         |
-| Batch ETL         | Pandas dengan pemeriksaan dan penanganan data quality                 | `ETL-Pandas/`, `data-quality/`   |
-| Orkestrasi        | Airflow DAG terjadwal untuk ETL dan pemuatan warehouse                | `airflow/`                       |
-| Data warehouse    | Star schema (minimal 1 tabel fakta, 3 dimensi), PostgreSQL atau MySQL | `Load-data ke warehouse/`        |
-| Dashboard         | Grafana atau Flask, menampilkan tampilan real-time **dan** historis   | `iot-kafka/`, `spark/`, `steam/` |
+## Daftar Service & Port
 
-## Skala Minimum
+| Service | Peran | Port Host Default | Batas Memori (`mem_limit`) |
+| --- | --- | --- | --- |
+| `mosquitto` | Broker MQTT Eclipse Mosquitto | `127.0.0.1:1883` | `64m` |
+| `kafka` | Broker Apache Kafka (KRaft mode) | `127.0.0.1:9094` | `768m` (`KAFKA_HEAP_OPTS=-Xmx512m -Xms256m`) |
+| `mongodb` | Penyimpanan dokumen mentah (`raw_telemetry`) | `127.0.0.1:27017` | `512m` (`wiredTigerCacheSizeGB=0.25`) |
+| `mysql` | Metadata master perangkat & ambang batas | `127.0.0.1:3306` | `640m` |
+| `postgres` | Data warehouse star schema, tabel streaming & DB Airflow | `127.0.0.1:5432` | `384m` |
+| `airflow-webserver` | Web UI Apache Airflow (`2` worker Gunicorn) | `127.0.0.1:8080` | `768m` |
+| `airflow-scheduler` | Penjadwal DAG `warehouse_etl` (`@hourly`) | — | `896m` |
+| `hotspot` | PySpark Structured Streaming + watchdog heartbeat | — | `1024m` (`SPARK_DRIVER_MEMORY=512m`) |
+| `bridge` | Penghubung topik MQTT `datacenter/#` ke topik Kafka | — | `192m` |
+| `archive` | Konsumen Kafka lossless ke MongoDB | — | `192m` |
+| `simulator` | Generator 22 perangkat (~1 msg/s/perangkat) + injeksi kotor | — | `192m` |
+| `grafana` | Dashboard real-time & historis 7 hari | `127.0.0.1:3000` | `256m` |
+| *Init / One-shot jobs* | `kafka-init`, `schema-init`, `master-init`, `airflow-db-init`, `airflow-init`, `backfill`, `etl-bootstrap` | — | `backfill: 512m`, `airflow-init/etl-bootstrap: 768m` |
 
-- Minimal **20 perangkat simulasi**.
-- Laju sekitar **1 pesan per detik per perangkat**.
-- Minimal **7 hari data historis** hasil _backfill_ untuk warehouse dan DAG.
-- Minimal **3 jenis data kotor** yang disisipkan simulator secara sengaja dan terkontrol (persentase dapat diatur), dipilih dari:
-  - nilai hilang (_missing_/`null`)
-  - pesan duplikat
-  - nilai di luar rentang fisik (_out-of-range_)
-  - pesan terlambat atau tidak berurutan (_late/out-of-order_)
-  - format tidak konsisten (satuan, huruf besar-kecil, format waktu)
+## Prasyarat
 
-Pipeline wajib **mendeteksi, melaporkan, dan menangani** setiap jenis data kotor tersebut. Laporan harus menyebutkan berapa yang disisipkan dan berapa yang tertangkap.
+- **Docker Engine / Docker Desktop** dengan **Docker Compose v2** (`docker compose version`).
+- **RAM:** Disarankan **16 GB** (minimum **8 GB** dengan alokasi Docker/WSL2 minimal 6 GB; total *steady-state* terukur sekitar `~3–4 GiB`).
+- **Python 3.11+** (opsional di host, hanya bila ingin menjalankan `pytest src/tests -v` dari host).
 
-## Tantangan Signature
+## Langkah Menjalankan dari Nol
 
-Setiap varian memiliki satu **tantangan signature** khas domain (lihat berkas topik). Tantangan ini dikerjakan dengan metode **berbasis aturan atau statistik** (ambang batas, z-score, rata-rata bergerak, tren linear). Model machine learning bersifat **opsional sebagai bonus**.
+1. **Masuk ke direktori proyek dan siapkan berkas environment:**
+   ```bash
+   cp .env.example .env
+   ```
+   *(Ganti seluruh nilai `change_me_*` pada `.env` apabila layanan diekspos di luar mesin lokal.)*
 
-## Streaming hotspot (tiket 03)
+2. **Bangun image dan nyalakan seluruh stack:**
+   ```bash
+   docker compose up -d --build --wait
+   ```
+   Perintah ini otomatis menjalankan `kafka-init`, `schema-init`, `master-init`, `airflow-db-init`, `airflow-init`, `backfill` (168 jam historis), dan `etl-bootstrap` sebelum mengaktifkan scheduler dan seluruh pipeline.
 
-Jalankan `docker compose --env-file .env.example up -d --build` setelah mengganti kredensial dalam `.env` untuk instalasi yang bukan lokal. Service `archive` menyimpan seluruh byte payload dari `telemetry.servers`, `telemetry.pdus`, dan `telemetry.cracs` ke MongoDB `raw_documents.raw_telemetry` (nama database mengikuti `MONGO_DB`), beserta `arrival_timestamp`, topic, partition, offset, key, dan timestamp Kafka. Offset baru di-commit setelah bulk write sukses; indeks unik koordinat Kafka menghindari duplikasi saat replay.
+3. **Pastikan proses bootstrap historis selesai sukses:**
+   ```bash
+   docker compose ps -a
+   docker compose logs -f backfill etl-bootstrap
+   ```
+   Tunggu hingga `backfill` dan `etl-bootstrap` berstatus `Exited (0)` serta seluruh service runtime (termasuk `airflow-webserver`, `airflow-scheduler`, dan `grafana`) berstatus `healthy` / `Up`.
 
-Listener Kafka eksternal di `docker-compose.yml` diiklankan sebagai `127.0.0.1:${KAFKA_EXTERNAL_PORT:-9094}` dan port host secara default terikat ke `127.0.0.1`: klien pada mesin yang sama dapat mengaksesnya, tetapi klien jarak jauh tidak. Mengubah `BIND_ADDRESS` saja tidak cukup, karena setelah bootstrap Kafka mengarahkan klien ke alamat *advertised listener*. Jika akses jarak jauh diperlukan, ubah juga bagian `EXTERNAL` pada `KAFKA_ADVERTISED_LISTENERS` menjadi IP atau nama DNS yang dapat dijangkau klien, lalu buat ulang service Kafka agar konfigurasi berlaku. Batasi akses jaringan dan gunakan autentikasi/enkripsi sebelum mengekspos Kafka di luar mesin lokal; service antar-container tetap memakai `kafka:9092`.
+4. **Buka dashboard & orkestrator:**
+   - **Grafana:** `http://127.0.0.1:3000` (akses anonim *Viewer* aktif; dashboard default `Data Center - Real-Time Telemetry` dan `Data Center - Historical Analytics (7 Hari)` ter-provision otomatis. Login admin memakai `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` dari `.env`).
+   - **Apache Airflow:** `http://127.0.0.1:8080` (login memakai `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` dari `.env`, default `admin` / `change_me_airflow`; DAG aktif `warehouse_etl`).
 
-Service `hotspot` memakai Spark Structured Streaming dan checkpoint persisten di volume `spark_checkpoints`. Event time berasal dari `timestamp` payload; input server yang tidak valid diabaikan untuk perhitungan hotspot, tetapi tetap diarsipkan. Watermark 5 menit membatasi state window 5 menit dengan slide 1 menit. Mode `update` menerbitkan hasil segera tiap microbatch 1 detik, bukan menunggu window ditutup. Ambang batas: `avg(inlet_temp_c) > 27.0` atau `max(outlet_temp_c - inlet_temp_c) > 20.0`. Hasil masuk ke PostgreSQL `alert_hotspot` (upsert per rack dan awal window) serta Kafka `alerts.hotspot`. Pengiriman Kafka bersifat *at-least-once* pada replay microbatch; consumer alert dapat melakukan deduplikasi dengan pasangan `(rack_id, window_start)`.
+## Panduan Demo Singkat
 
-Spark juga menghitung rata-rata inlet, outlet, Delta-T, CPU, memori, dan fan per rak dalam window tumbling 1 menit, lalu meng-upsert `streaming_rack_metrics` (checkpoint `rack_minute_v2`, mulai dari offset terbaru). Perubahan schema state agregasi tidak kompatibel dengan checkpoint `rack_minute` lama, jadi query baru memakai lokasi terpisah tanpa menghapus checkpoint lama; window historis tidak diisi ulang. Panel suhu 2–5 dan panel CPU/memori/fan 6–8 di Grafana memakai tabel ini; grafik CPU/memori/fan sekarang merupakan rata-rata **per rak**, bukan per server. Kolom CPU/memori/fan pada window lama bisa NULL sampai microbatch berikutnya meng-upsert window tersebut.
+Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVERY=10` tiap 50 menit, `FAN_FAULT_EVERY=24` tiap 2 jam, `SIM_DROPOUT_INTERVAL_S=1800` tiap 30 menit). Untuk mendemokan seluruh fitur dalam 3–5 menit:
 
-Untuk memeriksa runtime: `docker compose --env-file .env.example logs -f archive hotspot`. Startup pertama Spark membutuhkan unduhan konektor Kafka dari Maven; konektor disimpan dalam volume `spark_ivy`. Jangan menghapus volume checkpoint saat streaming berlangsung.
+1. **Aktifkan skenario cepat di `.env`:**
+   ```env
+   HPC_SURGE_EVERY=1
+   FAN_FAULT_EVERY=1
+   FAN_FAULT_RACK=RACK-03
+   SIM_DROPOUT_INTERVAL_S=300
+   SIM_DROPOUT_DURATION_S=150
+   SIM_DROPOUT_DEVICE=srv-r03-04
+   ```
+2. **Terapkan konfigurasi ke container `simulator`** (`restart` saja tidak memuat ulang environment):
+   ```bash
+   docker compose up -d simulator
+   docker compose logs -f simulator hotspot
+   ```
+   - `HPC_SURGE_EVERY=1` memicu lonjakan suhu inlet `RACK-02` (> 27 °C) pada `alert_hotspot` (`alert_reason='INLET'`) dalam ~1 menit.
+   - `FAN_FAULT_EVERY=1` menurunkan `fan_rpm` `RACK-03` dan menaikkan selisih *outlet − inlet* (> 5 °C di atas rata-rata rak lain), memicu `alert_hotspot` dengan `alert_reason='DELTA_T'`.
+   - `SIM_DROPOUT_INTERVAL_S=300` & `SIM_DROPOUT_DURATION_S=150` membuat watchdog menandai `srv-r03-04` sebagai `SILENT` setelah > 2 menit senyap dan pulih ke `RECOVERED` di tabel `alert_device_heartbeat` serta topik Kafka `alerts.heartbeat`.
 
-## Warehouse historis (tiket 04)
+3. **Isi tabel karantina data kotor sebelum/saat demo (opsional):**
+   Backfill 7 hari hanya memuat data bersih, sehingga `quarantine_invalid_metrics` kosong pada awal startup sampai jam UTC berjalan berganti untuk DAG `@hourly`. Untuk memverifikasi karantina segera tanpa menunggu pergantian jam, jalankan DAG `warehouse_etl` pada jam berjalan atau jalankan suite integrasi `pytest` (lihat bagian pengujian di bawah).
 
-`schema-init` menjalankan `src/warehouse/schema.sql` dan `src/streaming/schema.sql` secara idempoten setelah PostgreSQL sehat; Spark membaca migrasi streaming dari berkas SQL yang sama, dan menunggu `schema-init` selesai. `backfill` lalu memuat **168 jam UTC terakhir sebelum jam berjalan** (atau mulai dari `BACKFILL_START_ISO`, harus berzona waktu dan sejajar jam), satu pesan per menit untuk masing-masing 22 perangkat, langsung ke `raw_telemetry` dan mengisi tiga dimensi serta dua tabel fakta. Jendela yang selesai dicatat di `bootstrap_window` dan dipakai `etl-bootstrap`. Data Mongo backfill memakai `_id` deterministik dan koordinat Kafka sintetis `partition=-1` dengan `offset` dari waktu absolut dan indeks perangkat, sehingga jendela yang bergeser tidak bertabrakan dengan run sebelumnya maupun archival live; rerun hanya menyisipkan raw yang belum ada dan `etl-bootstrap` membangun ulang fakta jam lama dari raw yang dipertahankan. Fakta server memiliki grain `(device_key, minute_timestamp)` dan mereferensikan dimensi jam melalui `time_key`; fakta fasilitas memiliki grain satu baris per jam. PUE dihitung dari energi PDU dan CRAC per jam: `(IT + cooling) × 1.10 / IT`. Jalankan ulang bootstrap dengan `docker compose --env-file .env.example up -d schema-init backfill etl-bootstrap`; upsert/deduplikasi menjaga agar data historis tidak berlipat. Jangan menjalankan ulang backfill bersamaan dengan ETL untuk jam yang sama. Data dari jendela lama tetap tersimpan, tetapi dashboard historis (`now-7d`) hanya menampilkan 7 hari terakhir, dan backfill bukan pengganti ETL per jam: setelah bootstrap, DAG menambah jam berikutnya.
+## Menjalankan Pengujian (`pytest`)
 
-Untuk demo singkat, set `HPC_SURGE_EVERY` di `.env` (kosong = default 10, lonjakan ~10% waktu) lalu `docker compose up -d simulator`. Lonjakan RACK-02 mengisi satu blok 5 menit epoch-aligned dari tiap N blok. Alert Spark memerlukan rata-rata inlet 5 menit > 27 C. Perkiraan dari desain jendela (belum diukur): dengan `1` (lonjakan terus-menerus) alert muncul dalam sekitar 1 menit setelah simulator mulai; dengan `2`, alert muncul menjelang akhir tiap blok lonjakan dan bisa menunggu hingga sekitar 9 menit pada kasus terburuk, sehingga tidak cocok untuk demo 3–5 menit.
+Suite berisi tes unit dan tes integrasi end-to-end (`MQTT -> Kafka -> MongoDB/Spark -> Airflow -> PostgreSQL`):
 
-Simulator menghentikan telemetri `srv-r03-04` pada 150 detik pertama setiap siklus 1800 detik (selaras epoch UTC) serta mencatat setiap kejadian outage ke `dirty_injection_ground_truth.json` (`dropout_count` dan `dropout_events`); 21 perangkat lain tetap aktif. Atur `SIM_DROPOUT_INTERVAL_S`, `SIM_DROPOUT_DURATION_S`, dan `SIM_DROPOUT_DEVICE` di `.env`, lalu jalankan `docker compose up -d --build simulator` untuk menerapkan konfigurasi/kode baru (`restart` saja tidak membangun image atau memperbarui environment). Durasi harus kurang dari interval dan lebih dari 120 detik agar watchdog dapat melihat status `SILENT`; pemeriksaan watchdog setiap 15 detik, lalu status berubah `RECOVERED` setelah telemetri kembali diproses. Untuk demo, pilih interval yang memberi jendela pemulihan memadai (mis. `SIM_DROPOUT_INTERVAL_S=300`, `SIM_DROPOUT_DURATION_S=150`) dan amati `docker compose logs -f simulator hotspot` serta tabel `alert_device_heartbeat`.
-
-## Airflow ETL dan master metadata (tiket 05)
-
-`master-init` membuat dan mengisi tabel `master_racks`, `master_devices`, `master_thresholds` di MySQL; nilai threshold yang diubah operator tidak ditimpa saat restart. `etl-bootstrap` otomatis mengekstrak tepat jendela 7 hari yang dicatat `backfill` di tabel `bootstrap_window`, kemudian DAG aktif `warehouse_etl` menjalankan ETL setiap jam (`@hourly`, UTC). Airflow tersedia di `http://127.0.0.1:8080` dengan akun dari `AIRFLOW_ADMIN_USER` dan `AIRFLOW_ADMIN_PASSWORD` di `.env` (ganti kredensial contoh sebelum akses nonlokal). ETL membaca event time dari Mongo, mengkarantina record invalid dengan `failure_reason` dan `source_id` idempoten, memadukan metadata MySQL, lalu membangun fakta per menit dan per jam secara atomik. View `facility_pue_daily` menghitung PUE harian sebagai total energi fasilitas dibagi total energi IT, bukan rerata PUE per jam.
-
-Rumus PUE mempertahankan daya sensor simulator: `1.10 × (ΣPDU + ΣCRAC) / ΣPDU`. Model saat ini menghasilkan PDU 3,5–5,0 kW per rak dan CRAC 1,5–2,5 kW per unit, sehingga rentang teoretis PUE adalah sekitar 1,265–1,493 untuk empat PDU dan dua CRAC. Data volume lama yang dihasilkan model sensor berbeda tetap valid bila perhitungan faktanya cocok dengan raw; PUE >2,2 adalah sinyal inefisiensi, bukan kegagalan ETL. Jangan ubah raw/fakta lama untuk memaksa nilai ke rentang model baru.
-
-## Milestone
-
-Setiap milestone diperiksa dengan daftar _pass/fail_.
-
-| Minggu | Milestone    | Item yang diperiksa                                                                                                                                          |
-| ------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| W1     | Proposal     | 1. Diagram arsitektur · 2. Daftar perangkat dan skema pesan · 3. Pembagian peran · 4. Varian yang dikerjakan                                                 |
-| W3     | Checkpoint 1 | 1. Simulator publish ke MQTT → Kafka · 2. Spark streaming menghasilkan agregat _windowed_ · 3. Data mentah masuk MongoDB                                     |
-| W5     | Checkpoint 2 | 1. Airflow DAG menjalankan ETL dengan data quality · 2. Warehouse star schema terisi · 3. Dashboard real-time dan historis · 4. Tantangan signature berjalan |
-| W6     | Final        | 1. Demo penuh · 2. Laporan · 3. Slide dan video demo · 4. Refleksi individu                                                                                  |
-
-## Pembagian Peran (Disarankan)
-
-| Peran                        | Tanggung jawab utama                               |
-| ---------------------------- | -------------------------------------------------- |
-| Ingestion & Streaming        | Simulator, MQTT, Kafka, Spark Structured Streaming |
-| Storage & Warehouse          | MongoDB, MySQL, desain dan pemuatan star schema    |
-| Orchestration & Data Quality | Airflow DAG, ETL Pandas, pemeriksaan data quality  |
-| Dashboard & Integration      | Dashboard, Docker Compose, integrasi end-to-end    |
-
-Untuk kelompok 3 orang, dua peran boleh digabung. Peran bersifat saran, tetapi **setiap anggota wajib memiliki minimal satu komponen** yang terlihat dari riwayat commit Git.
-
-## Berkas yang Dikumpulkan
-
-```text
-PID-C-XX/
-├── docker-compose.yml       # sistem berjalan dengan `docker compose up`
-├── README.md                # langkah menjalankan dari nol
-├── laporan.md               # arsitektur, skema, temuan data quality, analisis
-├── slides.pdf
-├── video-demo.(mp4|link)    # maksimal 5 menit, cadangan bila demo langsung gagal
-├── refleksi/                # satu berkas per anggota: NIM_Nama.md
-└── src/ ...                 # simulator, bridge, spark, dags, dashboard, sql
+```bash
+set -a && source .env && set +a
+pytest src/tests -v
 ```
 
-`laporan.md` minimal memuat: diagram arsitektur, skema pesan, star schema, ringkasan data quality (disisipkan vs. tertangkap), hasil tantangan signature, tiga temuan berbasis data, dan pernyataan penggunaan AI.
+- **Ground truth simulator (`simulator_output:/output`):** Simulator menulis log audit injeksi `dirty_injection_ground_truth.json` ke named volume `simulator_output` sehingga terisolasi per stack dan otomatis bersih saat `docker compose down -v`. Untuk memeriksa isinya:
+  ```bash
+  docker compose exec simulator head -n 30 /output/dirty_injection_ground_truth.json
+  ```
+- **Laporan uji integrasi:** `src/tests/test_pipeline.py` mengevaluasi 6 kategori data kotor pada jam uji terisolasi (`2026-01-15T10:00Z`) lalu menulis ringkasan recall ke `output/integration_test_report.json` di host dan membersihkan data uji agar dashboard tidak tercemar.
 
-Jangan mengumpulkan volume database, virtual environment, atau kata sandi pribadi. Gunakan `.env.example` untuk kredensial.
+## Detail Teknis Pipeline
 
-## Kebijakan AI Generatif
+### 1. Ingestion & Streaming (`archive`, `bridge`, `hotspot`)
+- Service `archive` menyimpan seluruh byte payload dari `telemetry.servers`, `telemetry.pdus`, dan `telemetry.cracs` ke MongoDB `raw_documents.raw_telemetry` (nama DB mengikuti `MONGO_DB`), beserta `arrival_timestamp`, `event_timestamp`, topik, partisi, offset, dan key Kafka. Offset di-commit setelah *bulk write* sukses; indeks unik `(topic, partition, offset)` mencegah duplikasi saat replay.
+- Listener eksternal Kafka (`127.0.0.1:${KAFKA_EXTERNAL_PORT:-9094}`) terikat ke `127.0.0.1`. Mengubah `BIND_ADDRESS` saja tidak cukup untuk akses jarak jauh karena klien diarahkan oleh `KAFKA_ADVERTISED_LISTENERS`; sesuaikan listener `EXTERNAL` bila perlu diakses dari host lain (komunikasi antar-container tetap memakai `kafka:9092`).
+- Service `hotspot` menjalankan Spark Structured Streaming dengan JAR konektor Kafka yang sudah di-bundle di image (`/opt/spark-jars`) dan checkpoint persisten di volume `spark_checkpoints`:
+  - **Deteksi Hotspot (`hotspot_v2` → `alert_hotspot` & `alerts.hotspot`):** Window 5 menit geser 1 menit dengan watermark 5 menit (mode `update`). Alert aktif jika `avg(inlet_temp_c) > 27.0` (`INLET`), `max(outlet - inlet) > 20.0`, atau `avg_delta_t_c` rak melebihi rata-rata rak lain pada window yang sama sebesar `> 5.0 °C` (`DELTA_T` / `INLET_AND_DELTA_T`). Pengiriman Postgres + Kafka bersifat atomik *at-least-once* (publish sebelum commit).
+  - **Metrik Rak per Menit (`rack_minute_v2` → `streaming_rack_metrics`):** Rata-rata inlet, outlet, Delta-T, CPU, memori, dan fan RPM per rak dalam window tumbling 1 menit.
+  - **PUE Berjalan (`pue` → `streaming_pue` & `telemetry.pue`):** PUE window 5 menit geser 1 menit.
+  - **Liveness Watchdog (`last_seen` → `device_last_seen` & `alert_device_heartbeat` + `alerts.heartbeat`):** Mengecek setiap 15 detik perangkat yang belum mengirim telemetri `> 2 menit` (`SILENT` → `RECOVERED`).
 
-AI generatif **boleh digunakan dengan pengungkapan**. Cantumkan di `laporan.md` bagian mana yang dibantu AI dan alat apa yang dipakai. Setiap anggota harus mampu menjelaskan komponen miliknya saat sesi tanya jawab; ketidakmampuan menjelaskan memengaruhi nilai kontribusi individu.
+### 2. Warehouse Historis & Airflow ETL (`backfill`, `etl-bootstrap`, `warehouse_etl`)
+- `schema-init` menjalankan `src/warehouse/schema.sql` dan `src/streaming/schema.sql` secara idempoten.
+- `backfill` memuat **168 jam UTC terakhir sebelum jam berjalan** (atau mulai dari `BACKFILL_START_ISO` yang berzona waktu dan sejajar jam), satu pesan per menit untuk 22 perangkat ke MongoDB dengan `_id` deterministik dan koordinat sintetis `partition=-1`, lalu mencatat jendela di `bootstrap_window`.
+- `master-init` membuat dan mengisi `master_racks`, `master_devices`, dan `master_thresholds` di MySQL tanpa menimpa ambang batas yang disesuaikan operator.
+- `etl-bootstrap` memproses jendela 7 hari dari `bootstrap_window`, kemudian DAG `warehouse_etl` (`@hourly`, UTC) memproses tiap jam selesai secara atomik & idempoten: mengkarantina record invalid (`malformed`, `out_of_range`, `missing`, `duplicate`, `inconsistent_unit`, `counter_reset`) ke `quarantine_invalid_metrics`, memperbarui dimensi, dan mengisi `fact_server_metrics` (grain `(device_key, minute_timestamp)`) serta `fact_facility_power_hourly` (1 baris per jam).
+- **Rumus PUE:** `1.10 × (ΣPDU + ΣCRAC) / ΣPDU` (overhead fasilitas non-CRAC 10%). Pada profil sensor standar (PDU `3,5–5,0 kW`, CRAC `1,5–2,5 kW`), PUE berada di kisaran `~1,27–1,49`. View `facility_pue_daily` menghitung PUE harian dari total energi fasilitas dibagi total energi IT harian. Nilai PUE historis > 2,2 pada volume lama dipertahankan sebagai sinyal inefisiensi sepanjang cocok dengan sensor mentah.
 
-## Penilaian
+## Troubleshooting
 
-Lihat [RUBRIK.md](RUBRIK.md).
+- **Bentrok port host (`3000`, `8080`, `5432`, `3306`, `27017`, `1883`, `9094`):** Ubah variabel port terkait pada `.env` (mis. `POSTGRES_PORT=5433`, `GRAFANA_PORT=3001`) lalu jalankan ulang `docker compose up -d`.
+- **Laptop RAM 8 GB terasa penuh:** Pantau penggunaan dengan `docker stats --no-stream`. Seluruh service sudah memakai `mem_limit`, heap Kafka (`512m`), driver Spark (`512m`), worker Airflow (`2`), dan cache WiredTiger MongoDB (`0.25 GB`). Tutup aplikasi berat lain saat demo dan pastikan alokasi memori Docker Desktop / WSL2 minimal 6 GB.
+- **Error `docker-credential-* executable file not found in $PATH` saat build:** Disebabkan konfigurasi `credsStore` Docker lokal yang tidak valid (sering terjadi di Dev Container). Jalankan dengan config kosong sementara:
+  ```bash
+  mkdir -p /tmp/empty-docker-config && DOCKER_CONFIG=/tmp/empty-docker-config docker compose up -d --build --wait
+  ```
+- **Reset bersih seluruh volume & data:**
+  ```bash
+  docker compose down -v
+  ```
+
+## Struktur Folder
+
+```text
+.
+├── .env.example
+├── .gitignore
+├── Dockerfile                  # Image bersama: simulator, bridge, archive, backfill
+├── Dockerfile.airflow          # Image Airflow + pipeline ETL Pandas
+├── Dockerfile.spark            # Image PySpark + OpenJDK 17 + JAR Kafka offline
+├── docker-compose.yml          # Orkestrasi lengkap 19 layanan (init + runtime)
+├── pytest.ini
+├── requirements.txt
+├── config/
+│   ├── grafana/
+│   │   ├── dashboards/         # realtime.json, historical.json
+│   │   └── provisioning/       # Datasource PostgreSQL & loader dashboard
+│   └── mosquitto/              # mosquitto.conf
+└── src/
+    ├── constants.py            # Sumber tunggal topik Kafka, faktor PUE, ambang hotspot
+    ├── airflow/dags/           # DAG warehouse_etl (@hourly)
+    ├── archive/                # Kafka -> MongoDB raw archival
+    ├── bridge/                 # MQTT -> Kafka router & bridge
+    ├── etl/                    # ETL Pandas, validasi data quality & loader warehouse
+    ├── master/                 # DDL & seed metadata MySQL
+    ├── simulator/              # Generator 22 perangkat, injector data kotor, backfill 7 hari
+    ├── streaming/              # Spark Structured Streaming, rules, watchdog, DDL streaming
+    ├── tests/                  # Suite pengujian unit & integrasi end-to-end (pytest)
+    └── warehouse/              # DDL Star Schema PostgreSQL & view facility_pue_daily
+```
