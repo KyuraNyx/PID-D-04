@@ -414,7 +414,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Korelasi Beban CPU vs Daya Fasilitas (per jam)",
+      "title": "Korelasi Beban CPU vs Daya IT & Fasilitas (per jam)",
       "gridPos": {
         "x": 0,
         "y": 24,
@@ -435,7 +435,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT t.full_timestamp AS time, f.total_facility_power_kwh AS \"Daya fasilitas (kWh)\", c.cpu AS \"CPU rata-rata (%)\" FROM fact_facility_power_hourly f JOIN (SELECT time_key, avg(avg_cpu_pct) AS cpu FROM fact_server_metrics GROUP BY time_key) c USING (time_key) JOIN dim_time t USING (time_key) WHERE $__timeFilter(t.full_timestamp) ORDER BY 1"
+          "rawSql": "SELECT t.full_timestamp AS time, f.total_facility_power_kwh AS \"Daya fasilitas (kWh)\", f.total_it_power_kwh AS \"Daya IT PDU (kWh)\", c.cpu AS \"CPU rata-rata (%)\" FROM fact_facility_power_hourly f JOIN (SELECT time_key, avg(avg_cpu_pct) AS cpu FROM fact_server_metrics GROUP BY time_key) c USING (time_key) JOIN dim_time t USING (time_key) WHERE $__timeFilter(t.full_timestamp) ORDER BY 1"
         }
       ],
       "options": {
@@ -498,6 +498,97 @@
                 "value": "kwatth"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Daya IT PDU (kWh)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "kwatth"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Korelasi Beban CPU vs Suhu Server (per jam)",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "dw-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "dw-postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT t.full_timestamp AS time, avg(f.avg_outlet_temp_c) AS \"Outlet rata-rata (C)\", avg(f.avg_inlet_temp_c) AS \"Inlet rata-rata (C)\", avg(f.avg_outlet_temp_c - f.avg_inlet_temp_c) AS \"Delta-T rata-rata (C)\", avg(f.avg_cpu_pct) AS \"CPU rata-rata (%)\" FROM fact_server_metrics f JOIN dim_time t USING (time_key) WHERE $__timeFilter(t.full_timestamp) GROUP BY t.full_timestamp ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": true
+          },
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU rata-rata (%)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              }
+            ]
           }
         ]
       }
@@ -507,10 +598,10 @@
       "type": "table",
       "title": "Rack Paling Bermasalah (hotspot per rack)",
       "gridPos": {
-        "x": 12,
-        "y": 24,
-        "w": 12,
-        "h": 8
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 7
       },
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -588,7 +679,7 @@
       "title": "Data Kotor Tertangkap per Kategori",
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 39,
         "w": 8,
         "h": 8
       },
@@ -637,7 +728,7 @@
       "title": "Audit Data Quality - Karantina (quarantine_invalid_metrics)",
       "gridPos": {
         "x": 8,
-        "y": 32,
+        "y": 39,
         "w": 16,
         "h": 8
       },

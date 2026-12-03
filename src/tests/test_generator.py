@@ -114,3 +114,38 @@ def test_hpc_rack_surges_above_ashrae_only_in_surge_blocks():
         assert 27.5 <= hot["inlet_temp_c"] <= 29.5 and hot["cpu_pct"] > 85.0
         assert make_payload(fleet["srv-r02-01"], calm, rng)["metrics"]["inlet_temp_c"] <= 24.0
         assert make_payload(fleet["srv-r01-01"], surge, rng)["metrics"]["inlet_temp_c"] <= 24.0
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float:
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    sx = sum((x - mx) ** 2 for x in xs) ** 0.5
+    sy = sum((y - my) ** 2 for y in ys) ** 0.5
+    return cov / (sx * sy)
+
+
+def test_cpu_correlates_positively_with_temperature_and_pdu_power():
+    fleet = build_fleet()
+    rng = random.Random(42)
+    start = datetime(2026, 11, 18, 0, 0, tzinfo=timezone.utc)
+    cpus, inlets, outlets = [], [], []
+    hourly_cpu, hourly_pdu_kw = [], []
+    for hour in range(168):
+        ts = start + timedelta(hours=hour)
+        hour_cpus = []
+        hour_pdus = []
+        for dev in fleet:
+            m = make_payload(dev, ts, rng)["metrics"]
+            if dev.device_type == "server":
+                cpus.append(m["cpu_pct"])
+                inlets.append(m["inlet_temp_c"])
+                outlets.append(m["outlet_temp_c"])
+                hour_cpus.append(m["cpu_pct"])
+            elif dev.device_type == "pdu":
+                hour_pdus.append(m["power_kw"])
+        hourly_cpu.append(sum(hour_cpus) / len(hour_cpus))
+        hourly_pdu_kw.append(sum(hour_pdus))
+    assert _pearson(cpus, outlets) > 0.6
+    assert _pearson(cpus, inlets) > 0.6
+    assert _pearson(hourly_cpu, hourly_pdu_kw) > 0.6

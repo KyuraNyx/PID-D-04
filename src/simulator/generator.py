@@ -1,4 +1,5 @@
 """Fleet definition (22 devices) and clean telemetry payload generation."""
+import math
 import random
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -65,34 +66,60 @@ def is_mild_spike(rack_id: str | None, now: datetime) -> bool:
     return offset is not None and _block(now) % MILD_SPIKE_EVERY_BLOCKS == offset
 
 
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _diurnal_load(now: datetime) -> float:
+    """Smooth diurnal compute-load wave in [0.0, 1.0], peaking at ~14:00 UTC."""
+    utc = now.astimezone(timezone.utc)
+    hour_of_day = (utc.hour * 3600 + utc.minute * 60 + utc.second) / 3600.0
+    return 0.5 * (1.0 + math.cos(2.0 * math.pi * (hour_of_day - 14.0) / 24.0))
+
+
+def rack_load(rack_id: str | None, now: datetime, surge_every: int = SURGE_EVERY_BLOCKS) -> float:
+    """Shared normalized rack workload in [0.15, 0.95] driving CPU, temperature, and power."""
+    if rack_id == HPC_RACK and is_hpc_surge(now, surge_every):
+        return 0.95
+    if is_mild_spike(rack_id, now):
+        return 0.78
+    diurnal = _diurnal_load(now)
+    if rack_id == HPC_RACK:
+        return 0.55 + 0.30 * diurnal
+    return 0.15 + 0.70 * diurnal
+
+
 def _server_metrics(rng: random.Random, device: Device, now: datetime, surge_every: int) -> dict:
     hpc = device.rack_id == HPC_RACK
     surge = hpc and is_hpc_surge(now, surge_every)
+    load = rack_load(device.rack_id, now, surge_every)
     if surge:
         inlet = rng.uniform(27.5, 29.5)
         cpu = rng.uniform(86.0, 99.0)
     elif is_mild_spike(device.rack_id, now):
         inlet = rng.uniform(27.1, 27.6)
-        cpu = rng.uniform(70.0, 90.0)
+        cpu = _clamp(75.0 + 10.0 * load + rng.uniform(-3.0, 3.0), 70.0, 90.0)
     else:
-        inlet = rng.uniform(18.0, 24.0)
-        cpu = rng.uniform(60.0, 90.0) if hpc else rng.uniform(20.0, 90.0)
-    # Spec: outlet 30-40 C. Keep Delta-T in 8-16 so clean data never trips the >20 hotspot rule.
-    outlet = rng.uniform(max(30.0, inlet + 8.0), min(40.0, inlet + 16.0))
+        inlet = _clamp(18.6 + 4.8 * load + rng.uniform(-0.4, 0.4), 18.0, 24.0)
+        cpu = _clamp(20.0 + 70.0 * load + rng.uniform(-4.0, 4.0), 60.0 if hpc else 20.0, 90.0)
+    # Outlet rises with CPU load via Delta-T while keeping Delta-T in 8-16 C and outlet in 30-40 C.
+    target_delta = 10.0 + 5.5 * ((cpu - 20.0) / 80.0) + rng.uniform(-0.5, 0.5)
+    outlet = _clamp(inlet + target_delta, max(30.0, inlet + 8.0), min(40.0, inlet + 16.0))
     return {
         "cpu_pct": round(cpu, 1),
-        "mem_pct": round(rng.uniform(30.0, 85.0), 1),
+        "mem_pct": round(_clamp(35.0 + 45.0 * load + rng.uniform(-6.0, 6.0), 30.0, 85.0), 1),
         "inlet_temp_c": round(inlet, 1),
         "outlet_temp_c": round(outlet, 1),
-        "fan_rpm": rng.randint(3000, 6000),
+        "fan_rpm": int(round(_clamp(3200 + 2500 * ((cpu - 20.0) / 80.0) + rng.uniform(-200, 200), 3000, 6000))),
         "uptime_s": int(now.timestamp()) - BOOT_EPOCH,
     }
 
 
-def _pdu_metrics(rng: random.Random, *_) -> dict:
+def _pdu_metrics(rng: random.Random, device: Device, now: datetime, surge_every: int) -> dict:
+    load = rack_load(device.rack_id, now, surge_every)
     voltage = rng.uniform(220.0, 240.0)
-    # 3.5-5.0 kW keeps derived current inside the spec's 10-26 A band at any voltage.
-    power_kw = rng.uniform(3.5, 5.0)
+    # 3.5-5.0 kW keeps derived current inside the spec's 10-26 A band while tracking rack CPU load.
+    power_kw = _clamp(3.60 + 1.30 * load + rng.uniform(-0.08, 0.08), 3.5, 5.0)
     return {
         "power_kw": round(power_kw, 2),
         "current_a": round(power_kw * 1000 / voltage, 1),
@@ -100,10 +127,11 @@ def _pdu_metrics(rng: random.Random, *_) -> dict:
     }
 
 
-def _crac_metrics(rng: random.Random, *_) -> dict:
+def _crac_metrics(rng: random.Random, _device: Device, now: datetime, surge_every: int) -> dict:
+    facility_load = sum(rack_load(f"RACK-{r:02d}", now, surge_every) for r in range(1, RACKS + 1)) / RACKS
     return {
-        "supply_temp_c": round(rng.uniform(16.0, 20.0), 1),
-        "power_kw": round(rng.uniform(1.5, 2.5), 1),
+        "supply_temp_c": round(_clamp(19.5 - 3.0 * facility_load + rng.uniform(-0.3, 0.3), 16.0, 20.0), 1),
+        "power_kw": round(_clamp(1.55 + 0.85 * facility_load + rng.uniform(-0.06, 0.06), 1.5, 2.5), 1),
         "status": "RUNNING",
     }
 
