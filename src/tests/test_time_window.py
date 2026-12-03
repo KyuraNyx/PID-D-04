@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from simulator.backfill_7days import FLEET, HOURS, archive_hour, backfill_hour, resolve_window, synthetic_offset
-from simulator.generator import SURGE_EVERY_BLOCKS, build_fleet, make_payload
-from simulator.main import parse_surge_every
+from simulator.generator import FAN_FAULT_EVERY_BLOCKS, SURGE_EVERY_BLOCKS, build_fleet, make_payload
+from simulator.main import parse_fan_fault_every, parse_surge_every
 
 NOW = datetime(2026, 11, 25, 14, 37, 12, tzinfo=timezone.utc)
 CALM = datetime(2026, 11, 18, 13, 25, 0, tzinfo=timezone.utc)  # epoch//300 % 10 != 0
@@ -52,6 +52,14 @@ def test_surge_every_defaults_and_validates():
     assert parse_surge_every(" 2 ") == 2
     with pytest.raises(ValueError):
         parse_surge_every("0")
+
+
+def test_fan_fault_every_defaults_disables_and_validates():
+    assert parse_fan_fault_every("") == FAN_FAULT_EVERY_BLOCKS
+    assert parse_fan_fault_every("0") == 0
+    assert parse_fan_fault_every(" 1 ") == 1
+    with pytest.raises(ValueError):
+        parse_fan_fault_every("-1")
 
 
 def test_configured_surge_cadence_reaches_the_hpc_rack_without_touching_the_default():

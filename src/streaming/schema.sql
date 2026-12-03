@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS alert_hotspot (
 ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'ACTIVE'
     CHECK (status IN ('ACTIVE', 'RESOLVED'));
 ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
+ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS avg_delta_t_c double precision;
+ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS peer_avg_delta_t_c double precision;
+ALTER TABLE alert_hotspot ADD COLUMN IF NOT EXISTS alert_reason text NOT NULL DEFAULT 'INLET'
+    CHECK (alert_reason IN ('INLET', 'DELTA_T', 'INLET_AND_DELTA_T'));
 
 CREATE TABLE IF NOT EXISTS streaming_rack_metrics (
     rack_id text NOT NULL,

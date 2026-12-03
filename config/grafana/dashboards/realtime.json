@@ -586,7 +586,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT window_start AS \"Window Start\", window_end AS \"Window End\", rack_id AS \"Rack\", status AS \"Status\", avg_inlet_temp_c AS \"Avg Inlet (C)\", max_delta_t_c AS \"Max Delta-T (C)\", resolved_at AS \"Resolved\", updated_at AS \"Diperbarui\" FROM alert_hotspot WHERE rack_id IN ($rack) ORDER BY window_start DESC LIMIT 50"
+          "rawSql": "SELECT window_start AS \"Window Start\", window_end AS \"Window End\", rack_id AS \"Rack\", status AS \"Status\", alert_reason AS \"Alasan\", avg_inlet_temp_c AS \"Avg Inlet (C)\", max_delta_t_c AS \"Max Delta-T (C)\", avg_delta_t_c AS \"Avg Delta-T (C)\", peer_avg_delta_t_c AS \"Peer Avg Delta-T (C)\", resolved_at AS \"Resolved\", updated_at AS \"Diperbarui\" FROM alert_hotspot WHERE rack_id IN ($rack) ORDER BY window_start DESC LIMIT 50"
         }
       ],
       "options": {

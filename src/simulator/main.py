@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 import paho.mqtt.client as mqtt
 
-from simulator.generator import SURGE_EVERY_BLOCKS, build_fleet, make_payload
+from simulator.generator import (FAN_FAULT_EVERY_BLOCKS, FAN_FAULT_RACK, SURGE_EVERY_BLOCKS,
+                                 build_fleet, make_payload)
 from simulator.injector import Injector
 
 log = logging.getLogger("simulator")
@@ -28,6 +29,16 @@ def parse_surge_every(raw: str) -> int:
     value = int(raw)
     if value < 1:
         raise ValueError("HPC_SURGE_EVERY must be >= 1")
+    return value
+
+
+def parse_fan_fault_every(raw: str) -> int:
+    """FAN_FAULT_EVERY=N: non-HPC rack fan fault 1 of N blocks; 0 disables, empty keeps default."""
+    if not raw.strip():
+        return FAN_FAULT_EVERY_BLOCKS
+    value = int(raw)
+    if value < 0:
+        raise ValueError("FAN_FAULT_EVERY must be >= 0")
     return value
 
 
@@ -55,6 +66,8 @@ def main() -> None:
     injector = Injector(dirty_rate, rng, parse_weights(os.environ.get("DIRTY_WEIGHTS", "")))
     total = injector.resume_from(gt_path)  # restart appends to the previous audit log
     surge_every = parse_surge_every(os.environ.get("HPC_SURGE_EVERY", ""))
+    fan_fault_every = parse_fan_fault_every(os.environ.get("FAN_FAULT_EVERY", ""))
+    fan_fault_rack = os.environ.get("FAN_FAULT_RACK", FAN_FAULT_RACK).strip() or FAN_FAULT_RACK
     fleet = build_fleet()
     topics = {d.device_id: d.topic for d in fleet}
 
@@ -98,7 +111,10 @@ def main() -> None:
             if in_outage and dev.device_id == dropout_device:
                 continue
             total += 1
-            for em in injector.process(make_payload(dev, now, rng, surge_every), now):
+            for em in injector.process(
+                make_payload(dev, now, rng, surge_every, fan_fault_every, fan_fault_rack),
+                now,
+            ):
                 if em.delay_s > 0:
                     t = threading.Timer(em.delay_s, publish, args=(em.payload,))
                     timers.append(t)

@@ -14,6 +14,8 @@ from streaming.rules import HotspotWindow, hotspot_actions, rolling_pue
 from streaming.sink import publish
 
 log = logging.getLogger("streaming")
+_PEER_DELTA_T: dict = {}
+_MAX_CACHED_WINDOWS = 32
 SCHEMA = T.StructType([
     T.StructField("device_id", T.StringType()),
     T.StructField("rack_id", T.StringType()),
@@ -32,11 +34,15 @@ SCHEMA = T.StructType([
 # Status is deliberately not touched on conflict: a window already resolved stays resolved.
 UPSERT_ALERT = """
 INSERT INTO alert_hotspot
-    (rack_id, window_start, window_end, avg_inlet_temp_c, max_delta_t_c, updated_at)
-VALUES (%s, %s, %s, %s, %s, now())
+    (rack_id, window_start, window_end, avg_inlet_temp_c, max_delta_t_c,
+     avg_delta_t_c, peer_avg_delta_t_c, alert_reason, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
 ON CONFLICT (rack_id, window_start) DO UPDATE SET
     avg_inlet_temp_c = EXCLUDED.avg_inlet_temp_c,
     max_delta_t_c = EXCLUDED.max_delta_t_c,
+    avg_delta_t_c = EXCLUDED.avg_delta_t_c,
+    peer_avg_delta_t_c = EXCLUDED.peer_avg_delta_t_c,
+    alert_reason = EXCLUDED.alert_reason,
     updated_at = now()
 """
 RESOLVE_ALERTS = """
@@ -97,7 +103,8 @@ def hotspot_windows(parsed):
     return (valid_server_metrics(parsed).withWatermark("event_time", "5 minutes")
         .groupBy(F.window("event_time", "5 minutes", "1 minute"), "rack_id")
         .agg(F.avg("inlet").alias("avg_inlet_temp_c"),
-             F.max(F.col("outlet") - F.col("inlet")).alias("max_delta_t_c")))
+             F.max(F.col("outlet") - F.col("inlet")).alias("max_delta_t_c"),
+             F.avg(F.col("outlet") - F.col("inlet")).alias("avg_delta_t_c")))
 
 
 def rack_minute_windows(parsed):
@@ -138,21 +145,33 @@ def _utc(naive):
 
 def publish_hotspot_batch(batch, batch_id):
     # foreachBatch runs on the driver; rack/window cardinality is bounded by watermark.
-    actions = hotspot_actions([
+    windows = [
         HotspotWindow(r.rack_id, _utc(r.window.start), _utc(r.window.end),
-                      r.avg_inlet_temp_c, r.max_delta_t_c)
-        for r in batch.collect()])
+                      r.avg_inlet_temp_c, r.max_delta_t_c, getattr(r, "avg_delta_t_c", None))
+        for r in batch.collect()
+    ]
+    for w in windows:
+        if w.avg_delta_t_c is not None:
+            _PEER_DELTA_T.setdefault(w.start, {})[w.rack_id] = w.avg_delta_t_c
+    if len(_PEER_DELTA_T) > _MAX_CACHED_WINDOWS:
+        for stale in sorted(_PEER_DELTA_T)[:-_MAX_CACHED_WINDOWS]:
+            _PEER_DELTA_T.pop(stale, None)
+    actions = hotspot_actions(windows, peer_baselines=_PEER_DELTA_T)
     events = []
     with psycopg.connect(os.environ["POSTGRES_DSN"]) as conn:
         with conn.cursor() as cur:
             for a in actions:
                 w = a.window
                 if a.kind == "ALERT":
-                    cur.execute(UPSERT_ALERT, (w.rack_id, w.start, w.end, w.avg_inlet_temp_c, w.max_delta_t_c))
+                    cur.execute(UPSERT_ALERT, (
+                        w.rack_id, w.start, w.end, w.avg_inlet_temp_c, w.max_delta_t_c,
+                        w.avg_delta_t_c, a.peer_avg_delta_t_c, a.reason or "INLET",
+                    ))
                     events.append(("alerts.hotspot", w.rack_id, {
-                        "rack_id": w.rack_id, "status": "ACTIVE",
+                        "rack_id": w.rack_id, "status": "ACTIVE", "alert_reason": a.reason,
                         "window_start": w.start.isoformat(), "window_end": w.end.isoformat(),
-                        "avg_inlet_temp_c": w.avg_inlet_temp_c, "max_delta_t_c": w.max_delta_t_c}))
+                        "avg_inlet_temp_c": w.avg_inlet_temp_c, "max_delta_t_c": w.max_delta_t_c,
+                        "avg_delta_t_c": w.avg_delta_t_c, "peer_avg_delta_t_c": a.peer_avg_delta_t_c}))
                 else:
                     cur.execute(RESOLVE_ALERTS, (w.rack_id, w.start))
                     if cur.rowcount:
@@ -221,7 +240,7 @@ def main():
              .config("spark.sql.session.timeZone", "UTC")
              .config("spark.sql.shuffle.partitions", "4")
              .getOrCreate())
-    start_query(spark, TOPIC_MAP["server"], hotspot_windows, "update", publish_hotspot_batch, "hotspot")
+    start_query(spark, TOPIC_MAP["server"], hotspot_windows, "update", publish_hotspot_batch, "hotspot_v2")
     start_query(spark, TOPIC_MAP["server"], rack_minute_windows, "update",
                 publish_rack_minute_batch, "rack_minute_v2", starting_offsets="latest")
     start_query(spark, ",".join(TOPIC_MAP[k] for k in ("pdu", "crac")), pue_windows,

@@ -3,16 +3,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from simulator.generator import (HPC_RACK, MILD_SPIKE_BLOCK_OFFSETS, MILD_SPIKE_EVERY_BLOCKS,
+from simulator.generator import (FAN_FAULT_BLOCK_OFFSET, FAN_FAULT_EVERY_BLOCKS, FAN_FAULT_RACK,
+                                 HPC_RACK, MILD_SPIKE_BLOCK_OFFSETS, MILD_SPIKE_EVERY_BLOCKS,
                                  SURGE_BLOCK_SECONDS, SURGE_EVERY_BLOCKS, build_fleet, make_payload)
-from streaming.rules import HotspotWindow, hotspot_actions, is_hotspot, rolling_pue
+from streaming.rules import HotspotWindow, hotspot_actions, hotspot_reason, is_hotspot, rolling_pue
 
 T0 = datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc)
 
 
-def window(rack, minute, inlet, delta=12.0):
+def window(rack, minute, inlet, delta=12.0, avg_delta=None):
     start = T0 + timedelta(minutes=minute)
-    return HotspotWindow(rack, start, start + timedelta(minutes=5), inlet, delta)
+    return HotspotWindow(rack, start, start + timedelta(minutes=5), inlet, delta, avg_delta)
 
 
 @pytest.mark.parametrize("inlet,delta,expected", [
@@ -78,3 +79,58 @@ def test_mild_spike_inlet_is_just_over_the_ashrae_limit():
     when = datetime.fromtimestamp((offset + MILD_SPIKE_EVERY_BLOCKS * 7) * SURGE_BLOCK_SECONDS, timezone.utc)
     rng = random.Random(2)
     assert all(27.1 <= make_payload(dev, when, rng)["metrics"]["inlet_temp_c"] <= 27.6 for _ in range(50))
+
+
+def test_hotspot_reason_distinguishes_inlet_delta_t_and_both():
+    assert hotspot_reason(28.0, 12.0, 12.0, 11.0) == "INLET"
+    assert hotspot_reason(22.0, 19.0, 18.0, 12.0) == "DELTA_T"
+    assert hotspot_reason(28.0, 19.0, 18.0, 12.0) == "INLET_AND_DELTA_T"
+    assert hotspot_reason(24.0, 15.0, 15.0, 12.0) is None
+
+
+def test_relative_delta_t_against_peers_raises_delta_t_alert_and_resolves_when_normal():
+    batch0 = [
+        window("RACK-01", 0, 21.0, delta=13.0, avg_delta=12.0),
+        window("RACK-02", 0, 22.0, delta=13.0, avg_delta=12.0),
+        window("RACK-03", 0, 21.0, delta=19.2, avg_delta=18.5),
+        window("RACK-04", 0, 21.5, delta=13.0, avg_delta=12.0),
+    ]
+    actions0 = hotspot_actions(batch0)
+    by_rack0 = {a.window.rack_id: a for a in actions0}
+    assert by_rack0["RACK-03"].kind == "ALERT"
+    assert by_rack0["RACK-03"].reason == "DELTA_T"
+    assert by_rack0["RACK-03"].peer_avg_delta_t_c == pytest.approx(12.0)
+    assert all(by_rack0[r].kind == "RESOLVE" for r in ("RACK-01", "RACK-02", "RACK-04"))
+
+    batch1 = [
+        window("RACK-01", 1, 21.0, delta=13.0, avg_delta=12.0),
+        window("RACK-02", 1, 22.0, delta=13.0, avg_delta=12.0),
+        window("RACK-03", 1, 21.0, delta=13.5, avg_delta=13.0),
+        window("RACK-04", 1, 21.5, delta=13.0, avg_delta=12.0),
+    ]
+    actions1 = hotspot_actions(batch1)
+    assert all(a.kind == "RESOLVE" for a in actions1)
+
+
+def test_fan_fault_episode_drops_fan_rpm_and_raises_delta_t_only_on_fault_rack():
+    fleet = {d.device_id: d for d in build_fleet()}
+    fault_when = datetime.fromtimestamp(
+        (FAN_FAULT_EVERY_BLOCKS * 10 + FAN_FAULT_BLOCK_OFFSET) * SURGE_BLOCK_SECONDS,
+        timezone.utc,
+    )
+    calm_when = datetime.fromtimestamp(
+        (FAN_FAULT_EVERY_BLOCKS * 10 + FAN_FAULT_BLOCK_OFFSET + 1) * SURGE_BLOCK_SECONDS,
+        timezone.utc,
+    )
+    rng = random.Random(7)
+    assert FAN_FAULT_RACK != HPC_RACK
+    for _ in range(30):
+        fault = make_payload(fleet["srv-r03-01"], fault_when, rng)["metrics"]
+        assert 1200 <= fault["fan_rpm"] <= 1800
+        assert 17.5 <= fault["outlet_temp_c"] - fault["inlet_temp_c"] <= 20.0
+        assert fault["inlet_temp_c"] <= 22.5
+        peer = make_payload(fleet["srv-r01-01"], fault_when, rng)["metrics"]
+        assert 3000 <= peer["fan_rpm"] <= 6000
+        assert peer["outlet_temp_c"] - peer["inlet_temp_c"] <= 16.1
+        recovered = make_payload(fleet["srv-r03-01"], calm_when, rng)["metrics"]
+        assert 3000 <= recovered["fan_rpm"] <= 6000

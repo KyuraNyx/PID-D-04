@@ -9,6 +9,7 @@ KAFKA_TOPICS = (*TOPIC_MAP.values(), "telemetry.pue", "alerts.hotspot", "alerts.
 # Facility power = overhead factor x (IT + cooling), per the assignment's PUE formula.
 FACILITY_OVERHEAD_FACTOR = 1.10
 
-# Common historical/streaming ASHRAE inlet and server Delta-T alert limits.
+# Common historical/streaming ASHRAE inlet, absolute Delta-T, and peer-relative Delta-T alert limits.
 HOTSPOT_INLET_C = 27.0
 HOTSPOT_DELTA_T_C = 20.0
+HOTSPOT_RELATIVE_DELTA_T_C = 5.0
