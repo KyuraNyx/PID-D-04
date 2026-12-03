@@ -134,3 +134,28 @@ def test_fan_fault_episode_drops_fan_rpm_and_raises_delta_t_only_on_fault_rack()
         assert peer["outlet_temp_c"] - peer["inlet_temp_c"] <= 16.1
         recovered = make_payload(fleet["srv-r03-01"], calm_when, rng)["metrics"]
         assert 3000 <= recovered["fan_rpm"] <= 6000
+
+
+def test_fan_fault_exceeds_relative_threshold_even_at_peak_diurnal_load():
+    # 14:00 UTC is peak diurnal compute load (epoch // 300 % 10 != 0 so RACK-02 is not surging).
+    peak = datetime(2026, 12, 3, 14, 10, 0, tzinfo=timezone.utc)
+    rng = random.Random(19)
+    fleet = [d for d in build_fleet() if d.device_type == "server"]
+    by_rack: dict[str, list[dict]] = {}
+    for _ in range(30):
+        for dev in fleet:
+            by_rack.setdefault(dev.rack_id, []).append(
+                make_payload(dev, peak, rng, fan_fault_every=1)["metrics"]
+            )
+    windows = []
+    for rack_id, samples in sorted(by_rack.items()):
+        avg_inlet = sum(m["inlet_temp_c"] for m in samples) / len(samples)
+        deltas = [m["outlet_temp_c"] - m["inlet_temp_c"] for m in samples]
+        windows.append(
+            HotspotWindow(rack_id, peak, peak + timedelta(minutes=5),
+                          avg_inlet, max(deltas), sum(deltas) / len(deltas))
+        )
+    actions = {a.window.rack_id: a for a in hotspot_actions(windows)}
+    assert actions["RACK-03"].kind == "ALERT"
+    assert actions["RACK-03"].reason == "DELTA_T"
+    assert actions["RACK-03"].window.max_delta_t_c <= 20.0

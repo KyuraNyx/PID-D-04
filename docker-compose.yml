@@ -227,7 +227,7 @@ services:
 
   airflow-webserver:
     <<: *airflow-build
-    mem_limit: 768m
+    mem_limit: 896m
     command: ["airflow", "webserver", "--port", "8080"]
     restart: unless-stopped
     ports:

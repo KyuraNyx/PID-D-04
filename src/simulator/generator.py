@@ -123,14 +123,14 @@ def _server_metrics(rng: random.Random, device: Device, now: datetime, surge_eve
         cpu = _clamp(75.0 + 10.0 * load + rng.uniform(-3.0, 3.0), 70.0, 90.0)
     elif is_fan_fault(device.rack_id, now, fan_fault_every, fan_fault_rack):
         fan_fault = True
-        inlet = _clamp(19.5 + 1.5 * load + rng.uniform(-0.3, 0.3), 18.0, 22.0)
+        inlet = rng.uniform(18.8, 19.6)
         cpu = _clamp(45.0 + 35.0 * load + rng.uniform(-3.0, 3.0), 30.0, 85.0)
     else:
         inlet = _clamp(18.6 + 4.8 * load + rng.uniform(-0.4, 0.4), 18.0, 24.0)
         cpu = _clamp(20.0 + 70.0 * load + rng.uniform(-4.0, 4.0), 60.0 if hpc else 20.0, 90.0)
 
     if fan_fault:
-        outlet = _clamp(inlet + rng.uniform(18.0, 19.4), 37.5, 40.0)
+        outlet = _clamp(inlet + rng.uniform(19.4, 19.9), 38.2, 40.0)
         fan_rpm = rng.randint(1200, 1800)
     else:
         # Outlet rises with CPU load via Delta-T while keeping Delta-T in 8-16 C and outlet in 30-40 C.
