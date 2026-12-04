@@ -157,24 +157,25 @@ pytest src/tests -v
 
 ```text
 .
-├── .env.example
+├── .env.example                # Template kredensial & parameter simulasi (salin ke .env)
 ├── .gitignore
-├── Dockerfile                  # Image bersama: simulator, bridge, archive, backfill
-├── Dockerfile.airflow          # Image Airflow + pipeline ETL Pandas
-├── Dockerfile.spark            # Image PySpark + OpenJDK 17 + JAR Kafka offline
+├── README.md                   # Panduan menjalankan sistem dari nol & skenario demo
 ├── docker-compose.yml          # Orkestrasi lengkap 19 layanan (init + runtime)
-├── pytest.ini
-├── requirements.txt
+├── laporan.md                  # Laporan akhir: arsitektur, star schema, data quality & temuan
+├── pytest.ini                  # Konfigurasi suite pengujian otomatis (pythonpath = src)
+├── slides.pdf                  # Slide presentasi kelompok PID-D-04
 ├── config/
 │   ├── grafana/
 │   │   ├── dashboards/         # realtime.json, historical.json
 │   │   └── provisioning/       # Datasource PostgreSQL & loader dashboard
 │   └── mosquitto/              # mosquitto.conf
+├── refleksi/                   # Berkas refleksi individu tiap anggota (NIM_Nama.md)
 └── src/
     ├── constants.py            # Sumber tunggal topik Kafka, faktor PUE, ambang hotspot
     ├── airflow/dags/           # DAG warehouse_etl (@hourly)
     ├── archive/                # Kafka -> MongoDB raw archival
     ├── bridge/                 # MQTT -> Kafka router & bridge
+    ├── docker/                 # Dockerfile, Dockerfile.airflow, Dockerfile.spark, requirements.txt
     ├── etl/                    # ETL Pandas, validasi data quality & loader warehouse
     ├── master/                 # DDL & seed metadata MySQL
     ├── simulator/              # Generator 22 perangkat, injector data kotor, backfill 7 hari

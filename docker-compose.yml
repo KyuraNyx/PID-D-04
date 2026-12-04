@@ -8,8 +8,14 @@ x-healthcheck-defaults: &hc-defaults
 x-airflow-build: &airflow-build
   build:
     context: .
-    dockerfile: Dockerfile.airflow
+    dockerfile: src/docker/Dockerfile.airflow
   image: ${COMPOSE_PROJECT_NAME:-pid-infra}-airflow:latest
+
+x-pipeline-build: &pipeline-build
+  build:
+    context: .
+    dockerfile: src/docker/Dockerfile
+  image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
 
 x-airflow-environment: &airflow-environment
   AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -78,8 +84,7 @@ services:
     networks: [pid-net]
 
   kafka-init:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    <<: *pipeline-build
     command:
       - python
       - -c
@@ -261,8 +266,7 @@ services:
     networks: [pid-net]
 
   backfill:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    <<: *pipeline-build
     mem_limit: 512m
     command: ["python", "-m", "simulator.backfill_7days"]
     restart: on-failure
@@ -277,8 +281,7 @@ services:
     networks: [pid-net]
 
   bridge:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    <<: *pipeline-build
     container_name: ${COMPOSE_PROJECT_NAME:-pid-infra}-bridge
     mem_limit: 192m
     command: ["python", "-m", "bridge.main"]
@@ -294,8 +297,7 @@ services:
     networks: [pid-net]
 
   archive:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    <<: *pipeline-build
     mem_limit: 192m
     command: ["python", "-m", "archive.main"]
     restart: unless-stopped
@@ -312,7 +314,7 @@ services:
   hotspot:
     build:
       context: .
-      dockerfile: Dockerfile.spark
+      dockerfile: src/docker/Dockerfile.spark
     image: ${COMPOSE_PROJECT_NAME:-pid-infra}-hotspot:latest
     mem_limit: 1024m
     restart: unless-stopped
@@ -331,8 +333,7 @@ services:
     networks: [pid-net]
 
   simulator:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-pid-infra}-pipeline:latest
+    <<: *pipeline-build
     container_name: ${COMPOSE_PROJECT_NAME:-pid-infra}-simulator
     mem_limit: 192m
     command: ["python", "-m", "simulator.main"]
