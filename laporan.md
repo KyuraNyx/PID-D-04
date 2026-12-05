@@ -447,6 +447,18 @@ Tabel berikut memperlihatkan dampak perbaikan korelasi model pada dataset histor
 | 11 | `timeseries` | Tren PUE (`streaming_pue`) | Grafik deret waktu PUE window 5 menit |
 | 12 | `table` | Alert Heartbeat Perangkat Senyap (`alert_device_heartbeat`) | Daftar perangkat yang senyap `> 2 menit` (`SILENT` / `RECOVERED`) |
 
+![Grafana Real-Time: Status Hotspot & Suhu Rack](src/docs/images/grafana-realtime-overview.jpg)
+*Gambar 6.1a — Panel status ASHRAE Hotspot aktif, gauge suhu inlet fasilitas (`23,5 °C`), Delta-T rata-rata (`12,9 °C`), dan bar gauge per rak (`RACK-02` inlet `28,4 °C` / outlet `40,0 °C`).*
+
+![Grafana Real-Time: Heatmap Termal, CPU, RAM & Fan RPM](src/docs/images/grafana-realtime-metrics.jpg)
+*Gambar 6.1b — Heatmap termal inlet per rak (`RACK-02` kuning `27–30 °C` berkala) beserta tren CPU, memori, dan penurunan drastis `Fan RPM` pada `RACK-03`.*
+
+![Grafana Real-Time: Daftar Alert ASHRAE Hotspot](src/docs/images/grafana-realtime-alerts.jpg)
+*Gambar 6.1c — Tabel lifecycle alert ASHRAE Hotspot menampilkan status `ACTIVE` (`RACK-02`, `INLET`) serta `RESOLVED` (`RACK-03`, `DELTA_T`).*
+
+![Grafana Real-Time: PUE & Heartbeat Watchdog](src/docs/images/grafana-realtime-pue-heartbeat.jpg)
+*Gambar 6.1d — PUE real-time (`1,36`), tren PUE 5-menitan, dan tabel Heartbeat Watchdog (`srv-r03-04` berstatus `SILENT` hingga `RECOVERED`).*
+
 #### B. Dashboard Historis 7 Hari (`dc-historical` — `Data Center - Historical Analytics (7 Hari)`, Refresh `1m`)
 
 | ID | Tipe Panel | Judul Panel | Sumber Data & Fungsi |
@@ -462,6 +474,20 @@ Tabel berikut memperlihatkan dampak perbaikan korelasi model pada dataset histor
 | 8 | `table` | Rack Paling Bermasalah (hotspot per rack) | Peringkat jumlah kejadian hotspot 7 hari per rak |
 | 9 | `barchart` | Data Kotor Tertangkap per Kategori | Agregasi jumlah record di `quarantine_invalid_metrics` per `error_category` |
 | 10 | `table` | Audit Data Quality — Karantina | Daftar log detail record invalid beserta `failure_reason` dan payload mentahnya |
+
+![Grafana Historical: PUE & Beban Daya IT vs CRAC](src/docs/images/grafana-historical-pue.jpg)
+*Gambar 6.2a — Tren PUE per jam 7 hari, rata-rata periode (`1,357`), PUE harian (`1,353–1,361`), serta perbandingan beban daya IT (`18,83 kWh`) dan pendingin CRAC (`4,55 kWh`).*
+
+![Grafana Historical: Heatmap Beban Daya & Korelasi CPU](src/docs/images/grafana-historical-correlation.jpg)
+*Gambar 6.2b — Heatmap intensitas daya IT/CRAC dan grafik dual-axis korelasi beban CPU terhadap konsumsi daya fasilitas serta suhu server per jam.*
+
+![Grafana Historical: Peringkat Rack Bermasalah & Audit Karantina](src/docs/images/grafana-historical-quarantine.jpg)
+*Gambar 6.2c — Peringkat rak paling bermasalah (`RACK-02` `7.620` menit hotspot) dan audit karantina data kotor (`quarantine_invalid_metrics`).*
+
+#### C. Orkestrator Batch ETL (Apache Airflow — DAG `warehouse_etl`)
+
+![Apache Airflow Web UI: DAG warehouse_etl](src/docs/images/airflow-warehouse-dag.png)
+*Gambar 6.3 — Antarmuka Apache Airflow (`127.0.0.1:8080`) menampilkan DAG `warehouse_etl` berjadwal `@hourly` dalam keadaan aktif dan riwayat run sukses.*
 
 ---
 
@@ -580,6 +606,9 @@ Untuk memastikan seluruh stack dapat berjalan lancar pada perangkat dosen/penguj
 | **Total Steady-State (12 Service)** | **`3.917,7 MiB` (`3,83 GiB`)*** | **`3.569,7 MiB` (`3,49 GiB`)** | **`0` OOM (`Exit 137`)** |
 
 *\*Catatan: `3.917,7 MiB` (`3,83 GiB`) merupakan jumlah eksak pada snapshot tabel sebelum optimasi (puncak gabungan steady-state mencapai `~3,94 GiB`). Pada kolom sesudah optimasi, penjumlahan nilai terukur asli adalah `3.569,7 MiB` (`3,49 GiB`; selisih `0,1 MiB` pada penjumlahan kolom berasal dari pembulatan 1 desimal per baris).*
+
+![Bukti Pengujian Pytest, Backfill Airflow & Docker Stats](src/docs/images/docker-stats-pytest.jpg)
+*Gambar 8.1 — Verifikasi eksekusi backfill DAG `warehouse_etl`, suite pengujian `pytest` (`94 passed in 71.38s`), dan penggunaan memori 12 service runtime (`docker stats --no-stream`).*
 
 ---
 

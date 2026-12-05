@@ -80,6 +80,22 @@ flowchart LR
    - **Grafana:** `http://127.0.0.1:3000` (akses anonim *Viewer* aktif; dashboard default `Data Center - Real-Time Telemetry` dan `Data Center - Historical Analytics (7 Hari)` ter-provision otomatis. Login admin memakai `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` dari `.env`).
    - **Apache Airflow:** `http://127.0.0.1:8080` (login memakai `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` dari `.env`, default `admin` / `change_me_airflow`; DAG aktif `warehouse_etl`).
 
+## Pratinjau Sistem (Grafana & Airflow)
+
+### 1. Grafana — Real-Time Telemetry (`dc-realtime`)
+![Grafana Real-Time Overview](src/docs/images/grafana-realtime-overview.jpg)
+![Grafana Real-Time Heatmap & Fan RPM](src/docs/images/grafana-realtime-metrics.jpg)
+![Grafana Real-Time Alert Hotspot](src/docs/images/grafana-realtime-alerts.jpg)
+![Grafana Real-Time PUE & Heartbeat Watchdog](src/docs/images/grafana-realtime-pue-heartbeat.jpg)
+
+### 2. Grafana — Historical Analytics 7 Hari (`dc-historical`)
+![Grafana Historical PUE & Beban Daya](src/docs/images/grafana-historical-pue.jpg)
+![Grafana Historical Heatmap & Korelasi CPU](src/docs/images/grafana-historical-correlation.jpg)
+![Grafana Historical Rack Bermasalah & Karantina ETL](src/docs/images/grafana-historical-quarantine.jpg)
+
+### 3. Apache Airflow — Orkestrator Batch ETL (`warehouse_etl`)
+![Apache Airflow DAG warehouse_etl](src/docs/images/airflow-warehouse-dag.png)
+
 ## Panduan Demo Singkat
 
 Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVERY=10` tiap 50 menit, `FAN_FAULT_EVERY=24` tiap 2 jam, `SIM_DROPOUT_INTERVAL_S=1800` tiap 30 menit). Untuk mendemokan seluruh fitur dalam 3–5 menit:
@@ -175,6 +191,7 @@ pytest src/tests -v
     │   │   └── provisioning/   # Datasource PostgreSQL & loader dashboard
     │   └── mosquitto/          # mosquitto.conf
     ├── docker/                 # .env.example, Dockerfile*, requirements.txt
+    ├── docs/images/            # Dokumentasi screenshot Grafana, Airflow & pengujian
     ├── etl/                    # ETL Pandas, validasi data quality & loader warehouse
     ├── master/                 # DDL & seed metadata MySQL
     ├── simulator/              # Generator 22 perangkat, injector data kotor, backfill 7 hari
