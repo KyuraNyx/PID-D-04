@@ -57,26 +57,22 @@ flowchart LR
 
 ## Langkah Menjalankan dari Nol
 
-1. **Masuk ke direktori proyek dan siapkan berkas environment:**
-   ```bash
-   cp src/docker/.env.example .env
-   ```
-   *(Di Windows PowerShell: `Copy-Item src/docker/.env.example .env`. Ganti seluruh nilai `change_me_*` pada `.env` apabila layanan diekspos di luar mesin lokal. Alternatif tanpa menyalin file: `docker compose --env-file src/docker/.env.example up -d --build --wait`.)*
-
-2. **Bangun image dan nyalakan seluruh stack:**
+1. **Masuk ke direktori proyek, lalu bangun image dan nyalakan seluruh stack langsung dari nol** *(tidak wajib membuat `.env` terlebih dahulu; seluruh layanan sudah memakai nilai default lokal)*:
    ```bash
    docker compose up -d --build --wait
    ```
    Perintah ini otomatis menjalankan `kafka-init`, `schema-init`, `master-init`, `airflow-db-init`, `airflow-init`, `backfill` (168 jam historis), dan `etl-bootstrap` sebelum mengaktifkan scheduler dan seluruh pipeline.
 
-3. **Pastikan proses bootstrap historis selesai sukses:**
+   *(Opsional — hanya bila ingin mengubah port, parameter demo, atau kredensial di luar lokal: salin template `cp src/docker/.env.example .env` atau `Copy-Item src/docker/.env.example .env` di PowerShell, ubah nilai `change_me_*`, lalu jalankan perintah di atas.)*
+
+2. **Pastikan proses bootstrap historis selesai sukses:**
    ```bash
    docker compose ps -a
    docker compose logs -f backfill etl-bootstrap
    ```
    Tunggu hingga `backfill` dan `etl-bootstrap` berstatus `Exited (0)` serta seluruh service runtime (termasuk `airflow-webserver`, `airflow-scheduler`, dan `grafana`) berstatus `healthy` / `Up`.
 
-4. **Buka dashboard & orkestrator:**
+3. **Buka dashboard & orkestrator:**
    - **Grafana:** `http://127.0.0.1:3000` (akses anonim *Viewer* aktif; dashboard default `Data Center - Real-Time Telemetry` dan `Data Center - Historical Analytics (7 Hari)` ter-provision otomatis. Login admin memakai `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` dari `.env`).
    - **Apache Airflow:** `http://127.0.0.1:8080` (login memakai `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` dari `.env`, default `admin` / `change_me_airflow`; DAG aktif `warehouse_etl`).
 
@@ -103,7 +99,7 @@ flowchart LR
 
 Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVERY=10` tiap 50 menit, `FAN_FAULT_EVERY=24` tiap 2 jam, `SIM_DROPOUT_INTERVAL_S=1800` tiap 30 menit). Untuk mendemokan seluruh fitur dalam 3–5 menit:
 
-1. **Aktifkan skenario cepat di `.env`:**
+1. **Siapkan `.env` bila belum ada (`cp src/docker/.env.example .env`), lalu aktifkan skenario cepat di `.env`:**
    ```env
    HPC_SURGE_EVERY=1
    FAN_FAULT_EVERY=1
@@ -133,7 +129,7 @@ Suite berisi tes unit dan tes integrasi end-to-end (`MQTT -> Kafka -> MongoDB/Sp
 ```bash
 pytest src/tests -v
 ```
-*(Atau `pytest -c src/pytest.ini -v`. Suite `test_pipeline.py` membaca `.env` di root proyek secara otomatis; pastikan `.env` sudah disalin dari `src/docker/.env.example`.)*
+*(Atau `pytest -c src/pytest.ini -v`. Saat `.env` tidak ada, `test_pipeline.py` otomatis memakai nilai default lokal yang sama dengan `docker-compose.yml`; apabila `.env` tersedia di root proyek, nilai di dalamnya akan dipakai sebagai override.)*
 
 - **Ground truth simulator (`simulator_output:/output`):** Simulator menulis log audit injeksi `dirty_injection_ground_truth.json` ke named volume `simulator_output` sehingga terisolasi per stack dan otomatis bersih saat `docker compose down -v`. Untuk memeriksa isinya:
   ```bash

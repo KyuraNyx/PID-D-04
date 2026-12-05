@@ -21,15 +21,15 @@ x-airflow-environment: &airflow-environment
   AIRFLOW__CORE__EXECUTOR: LocalExecutor
   AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'False'
   AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
-  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/airflow
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-pid_user}:${POSTGRES_PASSWORD:-change_me_postgres}@postgres:5432/airflow
   AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-local-development-only-change-me}
-  MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+  MONGO_URI: mongodb://${MONGO_ROOT_USER:-admin}:${MONGO_ROOT_PASSWORD:-change_me_mongo}@mongodb:27017/?authSource=admin
   MONGO_DB: ${MONGO_DB:-raw_documents}
   MYSQL_HOST: mysql
-  MYSQL_USER: ${MYSQL_USER:?set MYSQL_USER in .env}
-  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  MYSQL_USER: ${MYSQL_USER:-pid_user}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql}
   MYSQL_DB: ${MYSQL_DB:-master_metadata}
-  POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+  POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:-pid_user} password=${POSTGRES_PASSWORD:-change_me_postgres}"
 
 services:
   mosquitto:
@@ -114,8 +114,8 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${MONGO_PORT:-27017}:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-change_me_mongo}
       MONGO_INITDB_DATABASE: ${MONGO_DB:-raw_documents}
     volumes:
       - mongo_data:/data/db
@@ -133,10 +133,10 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me_mysql_root}
       MYSQL_DATABASE: ${MYSQL_DB:-master_metadata}
-      MYSQL_USER: ${MYSQL_USER:?set MYSQL_USER in .env}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql}
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -153,8 +153,8 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-pid_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
       POSTGRES_DB: ${POSTGRES_DB:-data_warehouse}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -168,8 +168,8 @@ services:
     image: mysql:${MYSQL_VERSION:-8.4}
     command: ["sh", "-ec", "mysql -h mysql -u \"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" \"$$MYSQL_DATABASE\" < /schema.sql"]
     environment:
-      MYSQL_USER: ${MYSQL_USER:?set MYSQL_USER in .env}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql}
       MYSQL_DATABASE: ${MYSQL_DB:-master_metadata}
     volumes:
       - ./src/master/schema.sql:/schema.sql:ro
@@ -181,8 +181,8 @@ services:
     image: postgres:${POSTGRES_VERSION:-16-alpine}
     command: ["sh", "-ec", "psql -h postgres -U \"$$POSTGRES_USER\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname = 'airflow'\" | grep -q 1 || psql -h postgres -U \"$$POSTGRES_USER\" -d postgres -c 'CREATE DATABASE airflow'"]
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-pid_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
     depends_on:
       postgres: {condition: service_healthy}
     networks: [pid-net]
@@ -254,10 +254,10 @@ services:
     image: postgres:${POSTGRES_VERSION:-16-alpine}
     command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -h postgres -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -f /schema.sql -f /streaming.sql"]
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-pid_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
       POSTGRES_DB: ${POSTGRES_DB:-data_warehouse}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
     volumes:
       - ./src/warehouse/schema.sql:/schema.sql:ro
       - ./src/streaming/schema.sql:/streaming.sql:ro
@@ -271,9 +271,9 @@ services:
     command: ["python", "-m", "simulator.backfill_7days"]
     restart: on-failure
     environment:
-      MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:-admin}:${MONGO_ROOT_PASSWORD:-change_me_mongo}@mongodb:27017/?authSource=admin
       MONGO_DB: ${MONGO_DB:-raw_documents}
-      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:-pid_user} password=${POSTGRES_PASSWORD:-change_me_postgres}"
       BACKFILL_START_ISO: ${BACKFILL_START_ISO:-}
     depends_on:
       mongodb: {condition: service_healthy}
@@ -303,7 +303,7 @@ services:
     restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
-      MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongodb:27017/?authSource=admin
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:-admin}:${MONGO_ROOT_PASSWORD:-change_me_mongo}@mongodb:27017/?authSource=admin
       MONGO_DB: ${MONGO_DB:-raw_documents}
     depends_on:
       kafka: {condition: service_healthy}
@@ -320,7 +320,7 @@ services:
     restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
-      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:?set POSTGRES_USER in .env} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DSN: "host=postgres dbname=${POSTGRES_DB:-data_warehouse} user=${POSTGRES_USER:-pid_user} password=${POSTGRES_PASSWORD:-change_me_postgres}"
       SPARK_CHECKPOINT_ROOT: /checkpoints
       SPARK_DRIVER_MEMORY: "512m"
     volumes:
@@ -372,8 +372,8 @@ services:
       GF_USERS_DEFAULT_THEME: dark
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/realtime.json
       # Dibaca oleh provisioning datasource (${POSTGRES_*}).
-      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-pid_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
       POSTGRES_DB: ${POSTGRES_DB:-data_warehouse}
     volumes:
       - ./src/config/grafana/provisioning:/etc/grafana/provisioning:ro

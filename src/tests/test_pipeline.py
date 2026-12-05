@@ -52,11 +52,11 @@ def load_env():
 ENV = load_env()
 MQTT_PORT = int(ENV.get("MQTT_PORT", 1883))
 KAFKA_BOOTSTRAP = f"127.0.0.1:{ENV.get('KAFKA_EXTERNAL_PORT', 9094)}"
-MONGO_URI = (f"mongodb://{ENV.get('MONGO_ROOT_USER', 'admin')}:{ENV.get('MONGO_ROOT_PASSWORD', '')}"
+MONGO_URI = (f"mongodb://{ENV.get('MONGO_ROOT_USER', 'admin')}:{ENV.get('MONGO_ROOT_PASSWORD', 'change_me_mongo')}"
              f"@127.0.0.1:{ENV.get('MONGO_PORT', 27017)}/?authSource=admin")
 MONGO_DB = ENV.get("MONGO_DB", "raw_documents")
 PG_DSN = (f"host=127.0.0.1 port={ENV.get('POSTGRES_PORT', 5432)} dbname={ENV.get('POSTGRES_DB', 'data_warehouse')} "
-          f"user={ENV.get('POSTGRES_USER', '')} password={ENV.get('POSTGRES_PASSWORD', '')}")
+          f"user={ENV.get('POSTGRES_USER', 'pid_user')} password={ENV.get('POSTGRES_PASSWORD', 'change_me_postgres')}")
 
 
 def wait_for(predicate, timeout, interval=1.0):
