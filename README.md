@@ -59,9 +59,9 @@ flowchart LR
 
 1. **Masuk ke direktori proyek dan siapkan berkas environment:**
    ```bash
-   cp .env.example .env
+   cp src/docker/.env.example .env
    ```
-   *(Ganti seluruh nilai `change_me_*` pada `.env` apabila layanan diekspos di luar mesin lokal.)*
+   *(Di Windows PowerShell: `Copy-Item src/docker/.env.example .env`. Ganti seluruh nilai `change_me_*` pada `.env` apabila layanan diekspos di luar mesin lokal. Alternatif tanpa menyalin file: `docker compose --env-file src/docker/.env.example up -d --build --wait`.)*
 
 2. **Bangun image dan nyalakan seluruh stack:**
    ```bash
@@ -112,9 +112,9 @@ Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVE
 Suite berisi tes unit dan tes integrasi end-to-end (`MQTT -> Kafka -> MongoDB/Spark -> Airflow -> PostgreSQL`):
 
 ```bash
-set -a && source .env && set +a
 pytest src/tests -v
 ```
+*(Atau `pytest -c src/pytest.ini -v`. Suite `test_pipeline.py` membaca `.env` di root proyek secara otomatis; pastikan `.env` sudah disalin dari `src/docker/.env.example`.)*
 
 - **Ground truth simulator (`simulator_output:/output`):** Simulator menulis log audit injeksi `dirty_injection_ground_truth.json` ke named volume `simulator_output` sehingga terisolasi per stack dan otomatis bersih saat `docker compose down -v`. Untuk memeriksa isinya:
   ```bash
@@ -157,29 +157,28 @@ pytest src/tests -v
 
 ```text
 .
-├── .env.example                # Template kredensial & parameter simulasi (salin ke .env)
 ├── .gitignore
 ├── README.md                   # Panduan menjalankan sistem dari nol & skenario demo
 ├── docker-compose.yml          # Orkestrasi lengkap 19 layanan (init + runtime)
 ├── laporan.md                  # Laporan akhir: arsitektur, star schema, data quality & temuan
-├── pytest.ini                  # Konfigurasi suite pengujian otomatis (pythonpath = src)
 ├── slides.pdf                  # Slide presentasi kelompok PID-D-04
-├── config/
-│   ├── grafana/
-│   │   ├── dashboards/         # realtime.json, historical.json
-│   │   └── provisioning/       # Datasource PostgreSQL & loader dashboard
-│   └── mosquitto/              # mosquitto.conf
 ├── refleksi/                   # Berkas refleksi individu tiap anggota (NIM_Nama.md)
 └── src/
     ├── constants.py            # Sumber tunggal topik Kafka, faktor PUE, ambang hotspot
+    ├── pytest.ini              # Konfigurasi suite pengujian otomatis
     ├── airflow/dags/           # DAG warehouse_etl (@hourly)
     ├── archive/                # Kafka -> MongoDB raw archival
     ├── bridge/                 # MQTT -> Kafka router & bridge
-    ├── docker/                 # Dockerfile, Dockerfile.airflow, Dockerfile.spark, requirements.txt
+    ├── config/
+    │   ├── grafana/
+    │   │   ├── dashboards/     # realtime.json, historical.json
+    │   │   └── provisioning/   # Datasource PostgreSQL & loader dashboard
+    │   └── mosquitto/          # mosquitto.conf
+    ├── docker/                 # .env.example, Dockerfile*, requirements.txt
     ├── etl/                    # ETL Pandas, validasi data quality & loader warehouse
     ├── master/                 # DDL & seed metadata MySQL
     ├── simulator/              # Generator 22 perangkat, injector data kotor, backfill 7 hari
     ├── streaming/              # Spark Structured Streaming, rules, watchdog, DDL streaming
-    ├── tests/                  # Suite pengujian unit & integrasi end-to-end (pytest)
-    └── warehouse/              # DDL Star Schema PostgreSQL & view facility_pue_daily
+    ├── tests/                  # Suite pengujian unit, dashboard & integrasi end-to-end (pytest)
+    └── warehouse/              # DDL Star Schema, view facility_pue_daily & queries.sql
 ```

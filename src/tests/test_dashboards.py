@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "config" / "grafana" / "dashboards"
+DASHBOARD_DIR = Path(__file__).resolve().parents[1] / "config" / "grafana" / "dashboards"
 
 
 def _load_dashboard(filename: str) -> dict:
