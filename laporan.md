@@ -110,6 +110,9 @@ Seluruh komponen didefinisikan dalam `docker-compose.yml` pada jaringan internal
 | 18 | `backfill` | Mengisi 168 jam UTC bersih ke MongoDB & PostgreSQL lalu mencatat rentang di `bootstrap_window` | `512m` |
 | 19 | `etl-bootstrap` | Menjalankan `python -m etl.pipeline bootstrap` merekonsiliasi seluruh jam pada `bootstrap_window` sebelum `airflow-scheduler` aktif | `768m` |
 
+![Status 19 Layanan Docker Compose (docker compose ps -a)](src/docs/images/docker-compose-ps.jpg)
+*Gambar 2.1 — Status eksekusi `docker compose ps -a` memperlihatkan seluruh 12 layanan runtime berstatus `Up`/`healthy` dan 7 init/one-shot job berakhir `Exited (0)`.*
+
 ### 2.3 Keputusan Arsitektur Utama
 
 Desain arsitektur sistem dibangun di atas sembilan keputusan rekayasa utama berikut:
@@ -317,6 +320,9 @@ erDiagram
 >
 > **Keselarasan terhadap Saran Star Schema `TOPIK-5.md`:** Desain `3` tabel dimensi (`dim_rack`, `dim_device`, `dim_time`) dan `2` tabel fakta (`fact_server_metrics`, `fact_facility_power_hourly`) telah memenuhi ketentuan minimal Star Schema (minimal 1 tabel fakta dan 3 tabel dimensi). Sementara itu, pencatatan alert (`fact_alert` dan `dim_alert_type` pada saran umum `TOPIK-5.md`) sengaja ditempatkan pada tabel operasional *streaming* (`alert_hotspot` dan `alert_device_heartbeat`) agar siklus *upsert/resolve* berlatensi detik tetap terpisah bersih dari siklus muat *batch* `@hourly` Airflow.
 
+![Verifikasi Kueri Tabel Warehouse PostgreSQL](src/docs/images/sql-warehouse-quarantine-pue.png)
+*Gambar 4.1 — Hasil kueri `psql` pada PostgreSQL Data Warehouse: jumlah baris `fact_server_metrics` (`161.436`), distribusi kategori `quarantine_invalid_metrics`, dan ringkasan `facility_pue_daily` (`1,3513–1,3574`).*
+
 ### 4.3 Tabel Streaming Operasional (`src/streaming/schema.sql`)
 
 | Tabel | Primary Key | Fungsi Utama |
@@ -326,6 +332,9 @@ erDiagram
 | `streaming_pue` | `window_start` | Nilai PUE berjalan 5 menit geser 1 menit beserta `total_it_kw` dan `total_cooling_kw` |
 | `device_last_seen` | `device_id` | Timestamp `last_seen` terbaru per perangkat (dibatasi `LEAST(..., now())` & `GREATEST(...)` agar replay histori tidak memicu false alarm) |
 | `alert_device_heartbeat` | `(device_id, alert_time)` | Mencatat perangkat yang senyap `> 2 menit` (`SILENT`) dan otomatis ditutup (`RECOVERED` + `resolved_at`) oleh `watchdog.py`; indeks unik parsial mencegah baris `SILENT` ganda terbuka |
+
+![Verifikasi MySQL master_devices serta Tabel Streaming Hotspot & Heartbeat](src/docs/images/sql-mysql-streaming-alerts.jpg)
+*Gambar 4.2 — Kueri verifikasi MySQL `master_devices` (`2` CRAC, `4` PDU, `16` server) serta tabel streaming PostgreSQL `alert_hotspot` (`RACK-02 INLET ACTIVE`, `RACK-03 DELTA_T RESOLVED`) dan `alert_device_heartbeat` (`srv-r03-04 RECOVERED`).*
 
 ---
 
@@ -363,6 +372,9 @@ Pengujian otomatis pada `src/tests/test_pipeline.py` (dijalankan dan diverifikas
 | **`heartbeat_dropout`** | 1 | 1 | **100,0%** | Perangkat `srv-test-hb` terdeteksi `SILENT` (1) dan pulih `RECOVERED` (1) di PostgreSQL serta Kafka `alerts.heartbeat` |
 | **Total Keseluruhan** | **213** | **213** | **100,0%** | Total pesan uji: `1.356` pesan; Target recall `>= 95%` terpenuhi; **0** *clean records wrongly quarantined* |
 
+![Hasil Output output/integration_test_report.json](src/docs/images/integration-test-report.png)
+*Gambar 5.1 — Cuplikan berkas `output/integration_test_report.json` yang mencatat `1.356` pesan uji dengan `213/213` data kotor tertangkap (`recall = 1,0` / `100%`).*
+
 #### B. Audit Injeksi Jangka Panjang Simulator Berjalan (`output/dirty_injection_ground_truth.json`)
 
 Pada log *ground truth* kumulatif (*resumed*) simulator yang beroperasi dengan konfigurasi standar `DIRTY_RATE = 0,05` sejak `2026-11-23T18:29:57Z`, tercatat **`836.016`** total pesan yang dibangkitkan dengan **`41.810`** kejadian injeksi payload (`5,001%`, sesuai akurat dengan parameter `0,05`). Tiga kategori awal aktif sejak awal pencatatan log, sedangkan `counter_reset` dan `inconsistent_unit` mulai aktif pada `2026-11-26T01:17:39Z`:
@@ -396,6 +408,9 @@ Suatu window rak memicu alert apabila memenuhi salah satu atau kedua kondisi ber
 - Pengiriman ke Kafka (`publish(events)`) dijalankan **di dalam blok transaksi PostgreSQL sebelum `commit`**, memastikan kontrak *at-least-once* atomik: kegagalan Kafka men-rollback transaksi DB sehingga retry Spark tidak kehilangan event `RESOLVED`.
 - **Verifikasi Empiris `DELTA_T` Relatif (`FAN_FAULT_EVERY=1`, `RACK-03`):** Saat gangguan kipas diaktifkan pada `RACK-03`, `fan_rpm` turun menjadi `1.492–1.531 RPM`, `inlet` terjaga di `19,19–19,20 °C`, `outlet` naik ke `38,83–38,85 °C`, dan `avg_delta_t_c` mencapai `19,65 °C` (`max_delta_t_c = 19,90 °C <= 20,0 °C`) sementara rata-rata rak rekan hanya `13,88 °C` (selisih `+5,77 °C > 5,0 °C`). PostgreSQL `alert_hotspot` mencatat 6 baris `ACTIVE` dengan `alert_reason = 'DELTA_T'` dan Kafka `alerts.hotspot` menerima payload yang sesuai.
 - **Verifikasi Empiris Transisi `ACTIVE` -> `RESOLVED` (`HPC_SURGE_EVERY=2`, `FAN_FAULT_EVERY=2`):** Setelah mengamati 2 blok siklus 5 menit (`> 11` menit uji live), tabel `alert_hotspot` mencatat `44` baris `RACK-02 (INLET)` dan `40` baris `RACK-03 (DELTA_T)` yang sukses bertransisi menjadi `RESOLVED` dengan timestamp `resolved_at` terisi, sementara `5` baris terbaru `RACK-03` berstatus `ACTIVE` (menampilkan `"-"` di Panel 9 Grafana).
+
+![Agregasi Alert Hotspot, Heartbeat & Karantina Live di PostgreSQL](src/docs/images/sql-live-alerts-quarantine.png)
+*Gambar 6.1 — Rekap kueri langsung pada PostgreSQL: `alert_hotspot` (`3` `ACTIVE DELTA_T`, `41` `RESOLVED DELTA_T`, `51` `RESOLVED INLET`), `alert_device_heartbeat` (`14` `RECOVERED`), eksekusi `run_hour()`, serta distribusi `quarantine_invalid_metrics`.*
 
 ### 6.2 Perhitungan Metrik PUE (Rolling 5-Menit, Per Jam, dan Harian)
 
@@ -448,16 +463,16 @@ Tabel berikut memperlihatkan dampak perbaikan korelasi model pada dataset histor
 | 12 | `table` | Alert Heartbeat Perangkat Senyap (`alert_device_heartbeat`) | Daftar perangkat yang senyap `> 2 menit` (`SILENT` / `RECOVERED`) |
 
 ![Grafana Real-Time: Status Hotspot & Suhu Rack](src/docs/images/grafana-realtime-overview.jpg)
-*Gambar 6.1a — Panel status ASHRAE Hotspot aktif, gauge suhu inlet fasilitas (`23,5 °C`), Delta-T rata-rata (`12,9 °C`), dan bar gauge per rak (`RACK-02` inlet `28,4 °C` / outlet `40,0 °C`).*
+*Gambar 6.2a — Panel status ASHRAE Hotspot aktif, gauge suhu inlet fasilitas (`23,5 °C`), Delta-T rata-rata (`12,9 °C`), dan bar gauge per rak (`RACK-02` inlet `28,4 °C` / outlet `40,0 °C`).*
 
 ![Grafana Real-Time: Heatmap Termal, CPU, RAM & Fan RPM](src/docs/images/grafana-realtime-metrics.jpg)
-*Gambar 6.1b — Heatmap termal inlet per rak (`RACK-02` kuning `27–30 °C` berkala) beserta tren CPU, memori, dan penurunan drastis `Fan RPM` pada `RACK-03`.*
+*Gambar 6.2b — Heatmap termal inlet per rak (`RACK-02` kuning `27–30 °C` berkala) beserta tren CPU, memori, dan penurunan drastis `Fan RPM` pada `RACK-03`.*
 
 ![Grafana Real-Time: Daftar Alert ASHRAE Hotspot](src/docs/images/grafana-realtime-alerts.jpg)
-*Gambar 6.1c — Tabel lifecycle alert ASHRAE Hotspot menampilkan status `ACTIVE` (`RACK-02`, `INLET`) serta `RESOLVED` (`RACK-03`, `DELTA_T`).*
+*Gambar 6.2c — Tabel lifecycle alert ASHRAE Hotspot menampilkan status `ACTIVE` (`RACK-02`, `INLET`) serta `RESOLVED` (`RACK-03`, `DELTA_T`).*
 
 ![Grafana Real-Time: PUE & Heartbeat Watchdog](src/docs/images/grafana-realtime-pue-heartbeat.jpg)
-*Gambar 6.1d — PUE real-time (`1,36`), tren PUE 5-menitan, dan tabel Heartbeat Watchdog (`srv-r03-04` berstatus `SILENT` hingga `RECOVERED`).*
+*Gambar 6.2d — PUE real-time (`1,36`), tren PUE 5-menitan, dan tabel Heartbeat Watchdog (`srv-r03-04` berstatus `SILENT` hingga `RECOVERED`).*
 
 #### B. Dashboard Historis 7 Hari (`dc-historical` — `Data Center - Historical Analytics (7 Hari)`, Refresh `1m`)
 
@@ -476,18 +491,18 @@ Tabel berikut memperlihatkan dampak perbaikan korelasi model pada dataset histor
 | 10 | `table` | Audit Data Quality — Karantina | Daftar log detail record invalid beserta `failure_reason` dan payload mentahnya |
 
 ![Grafana Historical: PUE & Beban Daya IT vs CRAC](src/docs/images/grafana-historical-pue.jpg)
-*Gambar 6.2a — Tren PUE per jam 7 hari, rata-rata periode (`1,357`), PUE harian (`1,353–1,361`), serta perbandingan beban daya IT (`18,83 kWh`) dan pendingin CRAC (`4,55 kWh`).*
+*Gambar 6.3a — Tren PUE per jam 7 hari, rata-rata periode (`1,357`), PUE harian (`1,353–1,361`), serta perbandingan beban daya IT (`18,83 kWh`) dan pendingin CRAC (`4,55 kWh`).*
 
 ![Grafana Historical: Heatmap Beban Daya & Korelasi CPU](src/docs/images/grafana-historical-correlation.jpg)
-*Gambar 6.2b — Heatmap intensitas daya IT/CRAC dan grafik dual-axis korelasi beban CPU terhadap konsumsi daya fasilitas serta suhu server per jam.*
+*Gambar 6.3b — Heatmap intensitas daya IT/CRAC dan grafik dual-axis korelasi beban CPU terhadap konsumsi daya fasilitas serta suhu server per jam.*
 
 ![Grafana Historical: Peringkat Rack Bermasalah & Audit Karantina](src/docs/images/grafana-historical-quarantine.jpg)
-*Gambar 6.2c — Peringkat rak paling bermasalah (`RACK-02` `7.620` menit hotspot) dan audit karantina data kotor (`quarantine_invalid_metrics`).*
+*Gambar 6.3c — Peringkat rak paling bermasalah (`RACK-02` `7.620` menit hotspot) dan audit karantina data kotor (`quarantine_invalid_metrics`).*
 
 #### C. Orkestrator Batch ETL (Apache Airflow — DAG `warehouse_etl`)
 
 ![Apache Airflow Web UI: DAG warehouse_etl](src/docs/images/airflow-warehouse-dag.png)
-*Gambar 6.3 — Antarmuka Apache Airflow (`127.0.0.1:8080`) menampilkan DAG `warehouse_etl` berjadwal `@hourly` dalam keadaan aktif dan riwayat run sukses.*
+*Gambar 6.4 — Antarmuka Apache Airflow (`127.0.0.1:8080`) menampilkan DAG `warehouse_etl` berjadwal `@hourly` dalam keadaan aktif dan riwayat run sukses.*
 
 ---
 

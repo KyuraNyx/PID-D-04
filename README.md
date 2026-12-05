@@ -96,6 +96,9 @@ flowchart LR
 ### 3. Apache Airflow — Orkestrator Batch ETL (`warehouse_etl`)
 ![Apache Airflow DAG warehouse_etl](src/docs/images/airflow-warehouse-dag.png)
 
+### 4. Status 19 Layanan Docker Compose (`docker compose ps -a`)
+![Status 19 Layanan Docker Compose](src/docs/images/docker-compose-ps.jpg)
+
 ## Panduan Demo Singkat
 
 Secara default simulator memakai parameter operasional realistis (`HPC_SURGE_EVERY=10` tiap 50 menit, `FAN_FAULT_EVERY=24` tiap 2 jam, `SIM_DROPOUT_INTERVAL_S=1800` tiap 30 menit). Untuk mendemokan seluruh fitur dalam 3–5 menit:
