@@ -177,6 +177,7 @@ pytest src/tests -v
 ├── docker-compose.yml          # Orkestrasi lengkap 19 layanan (init + runtime)
 ├── laporan.md                  # Laporan akhir: arsitektur, star schema, data quality & temuan
 ├── slides.pdf                  # Slide presentasi kelompok PID-D-04
+├── video-demo.link             # Tautan video demo kelompok (YouTube Unlisted, <= 5 menit)
 ├── refleksi/                   # Berkas refleksi individu tiap anggota (NIM_Nama.md)
 └── src/
     ├── constants.py            # Sumber tunggal topik Kafka, faktor PUE, ambang hotspot

@@ -35,7 +35,7 @@ Sistem menyimulasikan **22 perangkat IoT** (16 server fisik pada 4 rak, 4 *Power
    - **Perhitungan PUE:** Efisiensi energi data center tercatat konsisten pada rata-rata 7 hari sebesar **`1,3574`** (memasukkan faktor overhead non-CRAC `1,10×`), atau **`1,2340`** menurut rumus harfiah `(IT + pendingin) / IT`.
    - **Korelasi Beban Komputasi, Suhu & Daya:** Pada analisis historis 168 jam, beban CPU berkorelasi sangat kuat terhadap konsumsi daya IT per jam (**`r = 0,9998`**), daya fasilitas (**`r = 0,9998`**), suhu outlet server (**`r = 0,9995`**), dan suhu inlet (**`r = 0,9966`**).
 4. **Rekayasa Keandalan, Pengujian Otomatis (Bonus) & Efisiensi Sumber Daya:**
-   - Dilengkapi **94 kasus uji otomatis `pytest`** (88 tes unit dan 6 tes integrasi *end-to-end*) yang seluruhnya lulus (**`94 passed`**).
+   - Dilengkapi **96 kasus uji otomatis `pytest`** (90 tes unit—termasuk validasi konfigurasi dashboard Grafana—dan 6 tes integrasi *end-to-end*) yang seluruhnya lulus (**`96 passed`**).
    - Optimasi batas memori, *heap* JVM, cache WiredTiger, dan *pre-fetch* 11 berkas JAR Spark–Kafka ke dalam image Docker menekan pemakaian RAM *steady-state* seluruh 12 layanan *runtime* dari `3.917,7 MiB` (`3,83 GiB`, dengan puncak operasional hingga `~3,94 GiB`) menjadi **`3,49 GiB`** (`3.569,7 MiB`) dengan **`0` kegagalan OOM (`Exit 137`)**.
 
 ### Matriks Kepatuhan Kriteria Penerimaan (`TOPIK-5.md`)
@@ -125,7 +125,7 @@ Desain arsitektur sistem dibangun di atas sembilan keputusan rekayasa utama beri
 6. **Auto-Provisioning Grafana Secara Deklaratif:** Konfigurasi *datasource* PostgreSQL dan JSON kedua dasbor (`dc-realtime` dan `dc-historical`) dipasang *read-only* di `/etc/grafana/provisioning` dan `/var/lib/grafana/dashboards` sehingga siap pakai tanpa klik manual.
 7. **Orkestrasi Startup Docker Compose Menggunakan Healthcheck:** Menghilangkan *race condition* antar-kontainer memakai pola *healthcheck* dan kondisi `service_healthy` / `service_completed_successfully`.
 8. **Penjadwalan Reguler Airflow dan Bootstrap Data Warehouse:** DAG `warehouse_etl` dijadwalkan `@hourly` (UTC) untuk setiap jam selesai dengan `catchup=False`, didampingi `etl-bootstrap` satu kali saat startup untuk menjamin konsistensi 168 jam histori.
-9. **Pengujian Otomatis Pipeline & Kanal Alert:** Menyediakan suite pengujian otomatis penuh (`pytest`, 94 kasus uji unit dan integrasi E2E) sebagai komponen nilai tambah. *Catatan implementasi:* penerbitan alert dilakukan secara *real-time* ke topik Kafka (`alerts.hotspot` dan `alerts.heartbeat`) serta tabel PostgreSQL; integrasi *webhook* HTTP eksternal belum diimplementasikan di layanan `streaming/sink.py` dan diposisikan sebagai pengembangan lanjutan.
+9. **Pengujian Otomatis Pipeline & Kanal Alert:** Menyediakan suite pengujian otomatis penuh (`pytest`, 96 kasus uji unit dan integrasi E2E) sebagai komponen nilai tambah. *Catatan implementasi:* penerbitan alert dilakukan secara *real-time* ke topik Kafka (`alerts.hotspot` dan `alerts.heartbeat`) serta tabel PostgreSQL; integrasi *webhook* HTTP eksternal belum diimplementasikan di layanan `streaming/sink.py` dan diposisikan sebagai pengembangan lanjutan.
 
 ---
 
@@ -576,12 +576,13 @@ Pada tingkat agregasi per jam (`n = 168` jam), korelasi Pearson antara rata-rata
 
 ## Bab 8 — Pengujian Otomatis, Optimasi Sumber Daya & Reprodusibilitas (Komponen Bonus)
 
-Sebagai penguatan mutu perangkat lunak dan pemenuhan kategori **bonus (+5)** pengujian otomatis pipeline, repositori menyediakan **94 kasus uji otomatis `pytest`** (terdiri dari 88 unit tes dan 6 tes integrasi *end-to-end*) yang seluruhnya terverifikasi lulus (`94 passed in 74.52s` pada verifikasi penuh pipeline).
+Sebagai penguatan mutu perangkat lunak dan pemenuhan kategori **bonus (+5)** pengujian otomatis pipeline, repositori menyediakan **96 kasus uji otomatis `pytest`** (terdiri dari 90 tes unit dan 6 tes integrasi *end-to-end*) yang seluruhnya terverifikasi lulus (`96 passed in 85.34s` pada verifikasi PowerShell dan `96 passed in 90.24s` pada Dev Container pasca-penggabungan PR anggota).
 
 ### 8.1 Cakupan Suite Pengujian (`src/tests/`)
 
 | Berkas Uji | Fungsi (`def test_*`) | Kasus Uji (`pytest`) | Cakupan Pengujian |
 |---|---:|---:|---|
+| `test_dashboards.py` | `2` | `2` | Validasi statis struktur JSON, UID, jumlah panel (`12` real-time, `11` historis), panel wajib topik, dan datasource `dw-postgres` pada dashboard Grafana |
 | `test_etl_quarantine.py` | `7` | `18` | Validasi rule karantina `inconsistent_unit` (12 *seed* terparametrisasi), `counter_reset` di awal/tengah jam, *genuine reboot*, `missing`, serta *zero-division guard* PUE pada `load_hour()` |
 | `test_generator.py` | `10` | `10` | Armada 22 perangkat, rentang fisik normal, pola surge `RACK-02`, serta uji korelasi positif CPU–suhu–daya 168 jam |
 | `test_injector.py` | `12` | `12` | Validasi 5 jenis injeksi kotor (`out_of_range`, `missing`, `duplicate`, `inconsistent_unit`, `counter_reset`), ketepatan `dirty_rate`, dan persistensi resume log ground truth |
@@ -591,7 +592,7 @@ Sebagai penguatan mutu perangkat lunak dan pemenuhan kategori **bonus (+5)** pen
 | `test_streaming_batch.py` | `3` | `4` | Kontrak import paket `streaming.*`, transaksi atomik & retry publish `RESOLVED` ke Kafka, serta `ValueError` pada `rolling_pue(0.0)` dan `(-5.0)` |
 | `test_streaming_rules.py` | `12` | `15` | Aturan `INLET`, `DELTA_T` absolut & relatif antar-rak (termasuk kalibrasi jam puncak diurnal), `INLET_AND_DELTA_T`, dan transisi `ALERT` -> `RESOLVE` |
 | `test_time_window.py` | `9` | `11` | Penjajaran window UTC `resolve_window`, toleransi jam berjalan, `synthetic_offset`, serta konfigurasi `HPC_SURGE_EVERY` & `FAN_FAULT_EVERY` |
-| **Total Suite Pengujian** | **`67`** | **`94` (`88` unit + `6` E2E)** | Seluruh kasus uji lulus tanpa kegagalan maupun pelemahan asersi |
+| **Total Suite Pengujian** | **`69`** | **`96` (`90` unit + `6` E2E)** | Seluruh kasus uji lulus tanpa kegagalan maupun pelemahan asersi |
 
 ### 8.2 Optimasi Memori Docker & Reprodusibilitas Lintas Mesin
 
@@ -623,7 +624,7 @@ Untuk memastikan seluruh stack dapat berjalan lancar pada perangkat dosen/penguj
 *\*Catatan: `3.917,7 MiB` (`3,83 GiB`) merupakan jumlah eksak pada snapshot tabel sebelum optimasi (puncak gabungan steady-state mencapai `~3,94 GiB`). Pada kolom sesudah optimasi, penjumlahan nilai terukur asli adalah `3.569,7 MiB` (`3,49 GiB`; selisih `0,1 MiB` pada penjumlahan kolom berasal dari pembulatan 1 desimal per baris).*
 
 ![Bukti Pengujian Pytest, Backfill Airflow & Docker Stats](src/docs/images/docker-stats-pytest.jpg)
-*Gambar 8.1 — Verifikasi eksekusi backfill DAG `warehouse_etl`, suite pengujian `pytest` (`94 passed in 71.38s`), dan penggunaan memori 12 service runtime (`docker stats --no-stream`).*
+*Gambar 8.1 — Verifikasi eksekusi backfill DAG `warehouse_etl`, suite pengujian `pytest` (`94 passed in 71.38s` pada snapshot sebelum penambahan `test_dashboards.py`), dan penggunaan memori 12 service runtime (`docker stats --no-stream`).*
 
 ---
 
@@ -650,5 +651,5 @@ Sesuai ketentuan keterbukaan akademik mata kuliah Pengolahan dan Integrasi Data 
 |---|---|---|
 | **Perancangan Arsitektur & Dokumentasi Desain** | Membantu merumuskan keputusan desain arsitektur, rancangan *Star Schema*, dan diagram alur pipeline | Tim meninjau kesesuaian spesifikasi `TOPIK-5.md`, memilih aturan bisnis (seperti faktor overhead PUE `1,10×` dan batas relatif Delta-T `5,0 °C`), dan menyetujui keputusan akhir |
 | **Implementasi Kode & Infrastruktur Docker** | Membantu menyusun kerangka awal layanan Python (`simulator`, `bridge`, `archive`, `etl`, `streaming`), query SQL/DDL, JSON dashboard Grafana, serta konfigurasi `Dockerfile` / `docker-compose.yml` | Tim mengonfigurasi parameter lingkungan (`.env`), mengkalibrasi profil beban diurnal & gangguan kipas, menyusun query analitik warehouse, dan memvalidasi panel Grafana real-time maupun historis |
-| **Pengujian Otomatis & Audit Kualitas** | Membantu menyusun test case `pytest` (unit dan E2E) serta melakukan audit *code review* dan pengecekan *edge case* (`atomic Kafka publish`, `zero-division guard`, penalaan memori) | Tim menjalankan seluruh stack Docker Compose secara langsung, mengeksekusi penuh `pytest src/tests -v` (`94 passed`), memverifikasi log `integration_test_report.json` (`213/213`), dan menguji live skenario `INLET`, `DELTA_T`, transisi `RESOLVED`, serta `SILENT -> RECOVERED` |
+| **Pengujian Otomatis & Audit Kualitas** | Membantu menyusun test case `pytest` (unit dan E2E) serta melakukan audit *code review* dan pengecekan *edge case* (`atomic Kafka publish`, `zero-division guard`, penalaan memori) | Tim menjalankan seluruh stack Docker Compose secara langsung, mengeksekusi penuh `pytest src/tests -v` (`96 passed`), memverifikasi log `integration_test_report.json` (`213/213`), dan menguji live skenario `INLET`, `DELTA_T`, transisi `RESOLVED`, serta `SILENT -> RECOVERED` |
 | **Penyusunan Laporan & Panduan** | Membantu merapikan struktur penulisan `README.md` dan menyusun draf `laporan.md` | Seluruh angka metrik, tabel hasil uji, korelasi, penggunaan memori, dan keterbatasan sistem diaudit langsung terhadap kode sumber serta output eksekusi aktual oleh tim. Setiap anggota tim menguasai dan siap menjelaskan serta memodifikasi komponen tanggung jawabnya pada sesi presentasi dan tanya jawab. |
