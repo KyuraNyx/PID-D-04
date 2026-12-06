@@ -1,8 +1,8 @@
-# Laporan Akhir Proyek Pengolahan dan Integrasi Data (PID) — Sistem Telemetri Data Center & Pipeline Analitik End-to-End
+# Laporan Akhir Proyek Pemrosesan dan Infrastruktur Data (PID) — Sistem Telemetri Data Center & Pipeline Analitik End-to-End
 
 | Atribut | Keterangan |
 |---|---|
-| **Mata Kuliah** | Pengolahan dan Integrasi Data (CCE61315) — Kelas D |
+| **Mata Kuliah** | Pemrosesan dan Infrastruktur Data (CCE61315) — Kelas D |
 | **Institusi** | Fakultas Ilmu Komputer, Universitas Brawijaya |
 | **Kelompok** | `PID-D-04` |
 | **Topik** | Topik 5 Varian A — Data Center / Network Telemetry (Rak Server) |
@@ -643,7 +643,7 @@ Secara objektif, sistem saat ini memiliki beberapa batasan cakupan desain yang d
 
 ## Bab 10 — Pernyataan Penggunaan AI Generatif
 
-Sesuai ketentuan keterbukaan akademik mata kuliah Pengolahan dan Integrasi Data (PID), kelompok **`PID-D-04`** menyatakan secara transparan bahwa kami memanfaatkan alat bantu AI generatif dalam pengembangan proyek ini dengan rincian sebagai berikut:
+Sesuai ketentuan keterbukaan akademik mata kuliah Pemrosesan dan Infrastruktur Data (PID), kelompok **`PID-D-04`** menyatakan secara transparan bahwa kami memanfaatkan alat bantu AI generatif dalam pengembangan proyek ini dengan rincian sebagai berikut:
 
 - **Alat yang Digunakan:** **Google Antigravity** (asisten pemrograman dan rekayasa perangkat lunak berbasis *Large Language Model*).
 

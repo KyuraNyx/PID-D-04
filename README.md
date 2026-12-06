@@ -1,6 +1,6 @@
 # Telemetry Data Center & Pipeline Analitik End-to-End — Kelompok PID-D-04
 
-Proyek Akhir mata kuliah **Pengolahan dan Integrasi Data (PID)** Kelas D — **Topik 5 Varian A (Data Center: Rak Server)**. Sistem menyimulasikan 22 perangkat IoT ruang server secara real-time maupun historis 7 hari, menggabungkan jalur pemrosesan *streaming* (Spark Structured Streaming) dan *batch warehouse* (Airflow + Pandas + PostgreSQL Star Schema) serta pemantauan otomatis via Grafana.
+Proyek Akhir mata kuliah **Pemrosesan dan Infrastruktur Data (CCE61315)** Kelas D — **Topik 5 Varian A (Data Center: Rak Server)**. Sistem menyimulasikan 22 perangkat IoT ruang server secara real-time maupun historis 7 hari, menggabungkan jalur pemrosesan *streaming* (Spark Structured Streaming) dan *batch warehouse* (Airflow + Pandas + PostgreSQL Star Schema) serta pemantauan otomatis via Grafana.
 
 ## Identitas Kelompok
 
