@@ -3,7 +3,7 @@ name: ${COMPOSE_PROJECT_NAME:-pid-infra}
 x-healthcheck-defaults: &hc-defaults
   interval: 5s
   timeout: 5s
-  retries: 12
+  retries: 24
 
 x-airflow-build: &airflow-build
   build:
@@ -142,7 +142,7 @@ services:
     healthcheck:
       <<: *hc-defaults
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
-      start_period: 20s
+      start_period: 30s
     networks: [pid-net]
 
   postgres:
