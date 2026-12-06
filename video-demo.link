@@ -1,1 +1,12 @@
 https://youtu.be/qrT5mg71gM8
+
+Judul       : PID-D-04 — Demo Pipeline Telemetri Data Center (Topik 5 Varian A)
+Kelompok    : PID-D-04 (Kelas D) — Pengolahan dan Integrasi Data (CCE61315)
+Topik       : Topik 5 Varian A — Data Center / Network Telemetry (Rak Server)
+Anggota     :
+  - Hayqal Husein Alhabsyi (245150301111027)
+  - Shakila Jaane Danish (245150300111028)
+  - Lionel Dmitri Siahaan (245150307111046)
+
+Deskripsi:
+Video demonstrasi alur pipeline data end-to-end berbasis Docker Compose (19 layanan) yang menyimulasikan 22 perangkat ruang server (16 server, 4 PDU, 2 CRAC) dari Simulator Python -> Mosquitto MQTT -> Bridge -> Apache Kafka KRaft -> Spark Structured Streaming (deteksi hotspot ASHRAE INLET/DELTA_T dengan transisi ACTIVE -> RESOLVED, rolling PUE, dan watchdog heartbeat) serta jalur batch MongoDB + MySQL Master -> Apache Airflow DAG warehouse_etl (@hourly) -> PostgreSQL Star Schema (karantina data kotor 6 kategori) hingga visualisasi Grafana Real-Time (dc-realtime) dan Historical 7 Hari (dc-historical), disertai verifikasi pengujian otomatis pytest.
