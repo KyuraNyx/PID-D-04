@@ -3,6 +3,7 @@
 - **Nama:** Hayqal Husein Alhabsyi
 - **NIM:** 245150301111027
 - **Kelompok:** `PID-D-04` (Kelas D)
+- **Kode Peserta:** `PID-D-14`
 - **Topik:** Topik 5 Varian A — Data Center Telemetry (Rak Server)
 
 ---
@@ -15,7 +16,7 @@ Pada proyek ini saya berperan sebagai pengembang utama infrastruktur, pipeline d
 2. **Simulator, Ingestion & Raw Storage (`src/simulator/`, `src/bridge/`, `src/archive/`):** Membangun simulator **22 perangkat** (16 server, 4 PDU, 2 CRAC), injektor data kotor 5 kategori plus *heartbeat dropout* dengan log *ground truth* terisolasi, *backfill* deterministik 168 jam UTC (`backfill_7days.py`), MQTT-to-Kafka router (`router.py`), serta *lossless archive consumer* ke MongoDB dengan *manual offset commit*.
 3. **Stream Processing & Watchdog (`src/streaming/`):** Mengimplementasikan 4 query Spark Structured Streaming (`hotspot_v2`, `rack_minute_v2`, `pue`, `last_seen`) beserta thread `watchdog.py` untuk deteksi perangkat senyap `> 2 menit` (`SILENT` -> `RECOVERED`) dan pelacakan siklus hidup hotspot `ACTIVE` -> `RESOLVED` secara atomik ke PostgreSQL dan topik Kafka.
 4. **Master Data, Batch ETL & Star Schema (`src/master/`, `src/etl/`, `src/airflow/`, `src/warehouse/`):** Menyusun skema referensi MySQL (`master_racks`, `master_devices`, `master_thresholds`), pipeline Pandas ETL (`pipeline.py`) dalam DAG Airflow `warehouse_etl` (`@hourly`) dan `etl-bootstrap` untuk mengkarantina 6 kategori data invalid ke `quarantine_invalid_metrics`, serta skema Star Schema PostgreSQL (`dim_rack`, `dim_device`, `dim_time`, `fact_server_metrics`, `fact_facility_power_hourly`, dan view `facility_pue_daily`).
-5. **Visualisasi, Pengujian Otomatis & Dokumentasi (`config/grafana/`, `src/tests/`, `README.md`, `laporan.md`):** Menyiapkan auto-provisioning 2 dashboard Grafana (`dc-realtime` 12 panel dan `dc-historical` 11 panel), membangun suite pengujian otomatis `pytest` berjumlah **94 kasus uji** (88 unit tes dan 6 tes integrasi *end-to-end*), serta menyusun dokumentasi operasional `README.md` dan laporan akhir `laporan.md`.
+5. **Visualisasi, Pengujian Otomatis & Dokumentasi (`config/grafana/`, `src/tests/`, `README.md`, `laporan.md`):** Menyiapkan auto-provisioning 2 dashboard Grafana (`dc-realtime` 12 panel dan `dc-historical` 11 panel), membangun fondasi suite pengujian otomatis `pytest` (88 unit tes dan 6 tes integrasi *end-to-end*, menjadi **96 kasus uji** bersama 2 tes validasi dashboard oleh Shakila), serta menyusun dokumentasi operasional `README.md` dan laporan akhir `laporan.md`.
 
 ---
 
@@ -44,5 +45,5 @@ Selama proses *code review* internal dan audit empiris dari kondisi volume koson
 ## 3. Pembelajaran yang Diperoleh
 
 1. **Keandalan Pipeline Terdistribusi Terletak pada Idempotensi & Urutan Transaksi:** Kesalahan kecil seperti meletakkan publish Kafka sesudah *commit* database atau tidak memberi kunci unik `source_id` pada tabel karantina dapat merusak konsistensi data saat *retry*. Memisahkan catatan *ground truth* simulator dari payload live juga krusial agar evaluasi kualitas data (`213/213` tertangkap, `0` *false positive*) tetap objektif.
-2. **Audit dari Kondisi Kosong & Pengujian Otomatis Menemukan Masalah Tersembunyi:** Menjalankan pipeline hanya pada lingkungan yang sudah pernah menyala sering menyembunyikan bug *cold start* (unduhan JAR saat runtime, *race condition* init container, atau perbedaan grain fakta). Suite `94` kasus uji `pytest` dan uji *clean boot* dari nol terbukti jauh lebih efektif menjaga stabilitas saat melakukan kalibrasi akhir.
+2. **Audit dari Kondisi Kosong & Pengujian Otomatis Menemukan Masalah Tersembunyi:** Menjalankan pipeline hanya pada lingkungan yang sudah pernah menyala sering menyembunyikan bug *cold start* (unduhan JAR saat runtime, *race condition* init container, atau perbedaan grain fakta). Suite `96` kasus uji `pytest` dan uji *clean boot* dari nol terbukti jauh lebih efektif menjaga stabilitas saat melakukan kalibrasi akhir.
 3. **Kolaborasi Terstruktur & Pemanfaatan AI Generatif Secara Bertanggung Jawab:** Di tengah keterbatasan spesifikasi perangkat keras anggota, pembagian kerja tetap dapat berjalan adil dengan menyatukan infrastruktur inti di satu mesin utama dan menyiapkan tugas komponen yang terisolasi (*unit test* dashboard, *query analitik* warehouse, dan refleksi masing-masing) melalui alur *branch* serta *Pull Request* Git. Selain itu, penggunaan alat bantu AI generatif hanya efektif apabila setiap keluaran kode dan angkanya selalu diuji serta diverifikasi langsung pada sistem nyata.

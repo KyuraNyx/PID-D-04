@@ -208,7 +208,7 @@ Berikut contoh payload yang dihasilkan `make_payload()` di `src/simulator/genera
 
 | Aspek Skema | Contoh Umum di `TOPIK-5.md` | Implementasi Aktual `PID-D-04` | Alasan Desain |
 |---|---|---|---|
-| Kunci objek metrik | `"data"` | `"metrics"` | Mengikuti struktur acuan `panduan-projek-pid-topik-5a.md` dan dipakai konsisten oleh simulator, Spark, serta ETL |
+| Kunci objek metrik | `"data"` | `"metrics"` | Memisahkan payload metrik numerik secara eksplisit dari metadata perangkat dan dipakai konsisten oleh simulator, Spark, serta ETL |
 | Lokasi perangkat CRAC | `rack_id` | `"room_id": "ROOM-MAIN"` | CRAC melayani seluruh ruangan (bukan satu rak tunggal); skema `dim_device` memiliki constraint cek khusus untuk `crac` |
 | Metrik kumulatif server | `errors`, `uptime_s` | `uptime_s` (detik sejak `2026-01-01T00:00:00Z`) | Mendukung deteksi `counter_reset` secara deterministik pada server |
 | Metadata satuan tidak konsisten | — | Field opsional `"units": {"inlet_temp_c": "degF"}` | Memungkinkan injektor menyimulasikan satuan non-kanonis (`degF` / `W`) dan ETL mengauditnya sebagai `inconsistent_unit` |
@@ -414,7 +414,7 @@ Suatu window rak memicu alert apabila memenuhi salah satu atau kedua kondisi ber
 
 ### 6.2 Perhitungan Metrik PUE (Rolling 5-Menit, Per Jam, dan Harian)
 
-Pada `src/constants.py`, `src/streaming/rules.py`, `src/etl/pipeline.py`, dan `src/simulator/backfill_7days.py`, perhitungan *Power Usage Effectiveness* (PUE) menerapkan faktor overhead fasilitas non-CRAC sebesar 10% (`FACILITY_OVERHEAD_FACTOR = 1.10`) sesuai `panduan-projek-pid-topik-5a.md`:
+Pada `src/constants.py`, `src/streaming/rules.py`, `src/etl/pipeline.py`, dan `src/simulator/backfill_7days.py`, perhitungan *Power Usage Effectiveness* (PUE) menerapkan faktor overhead fasilitas non-CRAC sebesar 10% (`FACILITY_OVERHEAD_FACTOR = 1.10`) untuk merepresentasikan beban kelistrikan tambahan di luar pendingin CRAC:
 
 $$\text{PUE}_{\text{implementasi}} = \frac{1{,}10 \times (\text{Daya IT} + \text{Daya Pendingin CRAC})}{\text{Daya IT}}$$
 
